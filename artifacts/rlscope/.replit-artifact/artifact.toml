@@ -1,0 +1,28 @@
+kind = "web"
+previewPath = "/"
+title = "RLScope"
+description = "RLScope — a SaaS platform for monitoring and analyzing reinforcement learning experiments. Helps ML engineers and research teams track runs, compare hyperparameters, and visualize training metrics in real time. Phase 1 includes landing page, login, and dashboard with dummy data."
+version = "1.0.0"
+id = "artifacts/rlscope"
+router = "path"
+
+[[services]]
+name = "web"
+paths = [ "/" ]
+localPort = 25419
+
+[services.development]
+run = "pnpm --filter @workspace/rlscope run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/rlscope", "run", "build" ]
+serve = "static"
+publicDir = "artifacts/rlscope/dist/public"
+
+[[services.production.rewrites]]
+from = "/*"
+to = "/index.html"
+
+[services.env]
+PORT = "25419"
+BASE_PATH = "/"
