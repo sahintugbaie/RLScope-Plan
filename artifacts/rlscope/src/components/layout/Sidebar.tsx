@@ -10,7 +10,9 @@ import {
   Users, 
   Settings,
   Search,
-  Plus
+  Plus,
+  ShieldCheck,
+  FlaskConical
 } from 'lucide-react';
 
 const NAV_ITEMS = [
@@ -19,6 +21,8 @@ const NAV_ITEMS = [
   { label: 'Runs', href: '/runs', icon: Binary },
   { label: 'Models', href: '/models', icon: Network },
   { label: 'Comparisons', href: '/comparisons', icon: GitCompare },
+  { label: 'Policies', href: '/policies', icon: ShieldCheck },
+  { label: 'Simulator', href: '/simulator', icon: FlaskConical },
 ];
 
 const SECONDARY_ITEMS = [
