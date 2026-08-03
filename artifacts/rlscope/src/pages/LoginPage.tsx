@@ -1,15 +1,66 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Link, useLocation } from 'wouter';
-import { Activity, Github } from 'lucide-react';
+import { Activity, Github, Loader2 } from 'lucide-react';
 import { motion } from 'framer-motion';
+import { supabase } from '@/lib/supabase';
+import { useToast } from '@/hooks/use-toast';
 
 export default function LoginPage() {
   const [, setLocation] = useLocation();
+  const { toast } = useToast();
 
-  const handleLogin = (e: React.FormEvent) => {
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [isSignUp, setIsSignUp] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
+
+  const handleEmailAuth = async (e: React.FormEvent) => {
     e.preventDefault();
-    // Dummy login action -> redirect to dashboard
-    setLocation('/dashboard');
+    setLoading(true);
+    setErrorMsg('');
+
+    try {
+      if (isSignUp) {
+        const { error } = await supabase.auth.signUp({
+          email,
+          password,
+          options: {
+            emailRedirectTo: window.location.origin + '/dashboard',
+          },
+        });
+        if (error) throw error;
+        toast({
+          title: "Check your email",
+          description: "We sent you a confirmation link to complete your registration.",
+        });
+      } else {
+        const { error } = await supabase.auth.signInWithPassword({
+          email,
+          password,
+        });
+        if (error) throw error;
+        setLocation('/dashboard');
+      }
+    } catch (err: any) {
+      setErrorMsg(err.message || 'An error occurred during authentication.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleOAuth = async (provider: 'github' | 'google') => {
+    try {
+      const { error } = await supabase.auth.signInWithOAuth({
+        provider,
+        options: {
+          redirectTo: window.location.origin + '/dashboard',
+        },
+      });
+      if (error) throw error;
+    } catch (err: any) {
+      setErrorMsg(err.message || `An error occurred with ${provider} authentication.`);
+    }
   };
 
   return (
@@ -32,16 +83,23 @@ export default function LoginPage() {
       >
         <div className="p-8">
           <div className="text-center mb-8">
-            <h1 className="text-2xl font-bold mb-2">Welcome back</h1>
-            <p className="text-sm text-muted-foreground">Sign in to your mission control</p>
+            <h1 className="text-2xl font-bold mb-2">{isSignUp ? 'Create an account' : 'Welcome back'}</h1>
+            <p className="text-sm text-muted-foreground">{isSignUp ? 'Sign up to start simulating' : 'Sign in to your mission control'}</p>
           </div>
 
-          <form onSubmit={handleLogin} className="space-y-4">
+          <form onSubmit={handleEmailAuth} className="space-y-4">
+            {errorMsg && (
+              <div className="p-3 bg-destructive/10 border border-destructive/20 rounded-md text-sm text-destructive">
+                {errorMsg}
+              </div>
+            )}
             <div className="space-y-2">
               <label className="text-sm font-medium text-foreground" htmlFor="email">Email</label>
               <input 
                 id="email"
                 type="email" 
+                value={email}
+                onChange={e => setEmail(e.target.value)}
                 placeholder="researcher@lab.io" 
                 className="w-full bg-background border border-border rounded-md px-4 py-2.5 text-sm focus:outline-none focus:ring-1 focus:ring-primary transition-all placeholder:text-muted-foreground/50"
                 required
@@ -51,11 +109,15 @@ export default function LoginPage() {
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <label className="text-sm font-medium text-foreground" htmlFor="password">Password</label>
-                <a href="#" className="text-xs text-primary hover:underline">Forgot password?</a>
+                {!isSignUp && (
+                  <a href="#" className="text-xs text-primary hover:underline">Forgot password?</a>
+                )}
               </div>
               <input 
                 id="password"
                 type="password" 
+                value={password}
+                onChange={e => setPassword(e.target.value)}
                 placeholder="••••••••" 
                 className="w-full bg-background border border-border rounded-md px-4 py-2.5 text-sm focus:outline-none focus:ring-1 focus:ring-primary transition-all placeholder:text-muted-foreground/50"
                 required
@@ -65,10 +127,12 @@ export default function LoginPage() {
 
             <button 
               type="submit" 
-              className="w-full bg-primary text-primary-foreground py-2.5 rounded-md font-medium hover:bg-primary/90 transition-all shadow-lg shadow-primary/20 mt-6"
+              disabled={loading}
+              className="w-full bg-primary text-primary-foreground py-2.5 rounded-md font-medium hover:bg-primary/90 transition-all shadow-lg shadow-primary/20 mt-6 flex items-center justify-center gap-2 disabled:opacity-50"
               data-testid="btn-login-submit"
             >
-              Sign In
+              {loading && <Loader2 className="w-4 h-4 animate-spin" />}
+              {isSignUp ? 'Sign Up' : 'Sign In'}
             </button>
           </form>
 
@@ -80,7 +144,7 @@ export default function LoginPage() {
 
           <div className="mt-6 space-y-3">
             <button 
-              onClick={handleLogin}
+              onClick={() => handleOAuth('google')}
               className="w-full flex items-center justify-center gap-3 bg-secondary text-foreground py-2.5 rounded-md font-medium border border-border hover:bg-secondary/70 transition-colors"
               data-testid="btn-login-google"
             >
@@ -93,7 +157,7 @@ export default function LoginPage() {
               Google
             </button>
             <button 
-              onClick={handleLogin}
+              onClick={() => handleOAuth('github')}
               className="w-full flex items-center justify-center gap-3 bg-[#24292F] text-white py-2.5 rounded-md font-medium border border-transparent hover:bg-[#24292F]/90 transition-colors"
               data-testid="btn-login-github"
             >
@@ -104,7 +168,13 @@ export default function LoginPage() {
         </div>
         <div className="p-4 bg-secondary/30 border-t border-border text-center">
           <p className="text-sm text-muted-foreground">
-            Don't have an account? <Link href="/login" className="text-primary hover:underline font-medium">Sign up</Link>
+            {isSignUp ? 'Already have an account?' : "Don't have an account?"}{' '}
+            <button 
+              onClick={() => setIsSignUp(!isSignUp)} 
+              className="text-primary hover:underline font-medium"
+            >
+              {isSignUp ? 'Sign in' : 'Sign up'}
+            </button>
           </p>
         </div>
       </motion.div>

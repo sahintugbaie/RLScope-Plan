@@ -1,544 +1,969 @@
-import React, { useState } from 'react';
-import { DashboardLayout } from '../components/layout/DashboardLayout';
-import { 
-  FlaskConical, 
-  Play, 
-  RotateCcw, 
-  CheckCircle2, 
-  XCircle,
-  AlertTriangle,
-  FileBox,
-  Users,
-  TestTube2,
-  Network
-} from 'lucide-react';
-import { motion, AnimatePresence } from 'framer-motion';
+import React, { useState, useEffect, useCallback, useRef } from "react";
+import { Link } from "wouter";
+import { DashboardLayout } from "@/components/layout/DashboardLayout";
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+  FlaskConical,
+  Play,
+  RotateCcw,
+  Cpu,
+  Database,
+  RefreshCw,
+  ChevronDown,
+  ChevronUp,
+  History,
+  Loader2,
+  AlertTriangle,
+  Info,
+  Plus,
+  Trash2,
+  User,
+  Zap,
+  Globe,
+} from "lucide-react";
+import { motion, AnimatePresence } from "framer-motion";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { PolicyTypeBadge } from '../components/policies/PolicyTypeBadge';
+import { PolicyChain } from "@/components/simulator/PolicyChain";
+import { SqlTrace } from "@/components/simulator/SqlTrace";
+import { RowPreview } from "@/components/simulator/RowPreview";
+import { DEMO_TABLES, DEMO_POLICIES, getDemoPoliciesForTable } from "@/lib/simulator/demoData";
+import { runSimulation } from "@/lib/simulator/engine";
+import type {
+  RlsPolicy,
+  SimulationResult,
+  SqlCommand,
+  HistoryEntry,
+  TableMeta,
+} from "@/lib/simulator/types";
 
-const DUMMY_PAYLOADS: Record<string, string> = {
-  experiments: '{\n  "id": "exp_abc123",\n  "name": "PPO Cartpole Sweep",\n  "owner_id": "usr_a1b2c3d4",\n  "status": "running",\n  "is_public": false\n}',
-  runs: '{\n  "id": "run_xyz789",\n  "experiment_id": "exp_abc123",\n  "status": "completed",\n  "reward": 487.3,\n  "steps": 100000\n}',
-  models: '{\n  "id": "mdl_def456",\n  "name": "ppo-v2-final",\n  "owner_id": "usr_a1b2c3d4",\n  "is_public": true,\n  "version": "2.1.0"\n}',
-  team_members: '{\n  "id": "tm_ghi012",\n  "team_id": "team_xyz",\n  "user_id": "usr_a1b2c3d4",\n  "role": "admin"\n}',
-  api_keys: '{\n  "id": "key_123",\n  "user_id": "usr_a1b2c3d4",\n  "status": "active"\n}',
-  datasets: '{\n  "id": "ds_999",\n  "name": "cartpole-expert",\n  "is_public": true\n}',
-  checkpoints: '{\n  "id": "chk_555",\n  "run_id": "run_xyz789",\n  "step": 50000\n}',
-  artifacts: '{\n  "id": "art_777",\n  "type": "video"\n}'
-};
+// ──────────────────────────────────────────────────────────
+// Role definitions
+// ──────────────────────────────────────────────────────────
+const ROLES = [
+  {
+    id: "authenticated",
+    label: "authenticated",
+    description: "Logged-in users",
+    icon: User,
+    color: "text-blue-400 bg-blue-500/10 border-blue-500/20",
+  },
+  {
+    id: "anon",
+    label: "anon",
+    description: "Anonymous / public",
+    icon: Globe,
+    color: "text-amber-400 bg-amber-500/10 border-amber-500/20",
+  },
+  {
+    id: "service_role",
+    label: "service_role",
+    description: "Admin / RLS bypass",
+    icon: Zap,
+    color: "text-violet-400 bg-violet-500/10 border-violet-500/20",
+  },
+];
 
-type ActionType = 'SELECT' | 'INSERT' | 'UPDATE' | 'DELETE';
+// ──────────────────────────────────────────────────────────
+// Sample UUIDs
+// ──────────────────────────────────────────────────────────
+const SAMPLE_UIDS = [
+  "usr_a1b2c3d4",
+  "usr_xyz987654",
+  "e3b0c442-98fc-1c14-b39f-a1c2d3e4f5",
+  "00000000-0000-0000-0000-000000000000",
+];
 
-interface SimulationResult {
-  allowed: boolean;
-  role: string;
-  table: string;
-  action: string;
-  userId: string;
-  timestamp: string;
-  steps: {
-    text: string;
-    status: 'pass' | 'fail' | 'skip';
-  }[];
-  policies: {
-    name: string;
-    table: string;
-    type: 'PERMISSIVE' | 'RESTRICTIVE';
-    expression: string;
-    result: 'PASS' | 'FAIL' | 'SKIP';
-  }[];
-  visibleRows?: any[];
+function randomUid(): string {
+  const hex = () =>
+    Math.floor(Math.random() * 0xffff)
+      .toString(16)
+      .padStart(4, "0");
+  return `${hex()}${hex()}-${hex()}-${hex()}-${hex()}-${hex()}${hex()}${hex()}`;
 }
 
+// ──────────────────────────────────────────────────────────
+// Verdict banner
+// ──────────────────────────────────────────────────────────
+function VerdictBanner({ result }: { result: SimulationResult }) {
+  const { verdict, request, stats } = result;
+
+  const config = {
+    allowed: {
+      bg: "from-emerald-500/10 via-emerald-500/5 to-transparent border-emerald-500/20",
+      text: "text-emerald-400",
+      glow: "shadow-emerald-500/20",
+      label: "ACCESS GRANTED",
+      dot: "bg-emerald-400 shadow-emerald-500/70",
+    },
+    denied: {
+      bg: "from-red-500/10 via-red-500/5 to-transparent border-red-500/20",
+      text: "text-red-400",
+      glow: "shadow-red-500/20",
+      label: "ACCESS DENIED",
+      dot: "bg-red-400 shadow-red-500/70",
+    },
+    bypass: {
+      bg: "from-violet-500/10 via-violet-500/5 to-transparent border-violet-500/20",
+      text: "text-violet-400",
+      glow: "shadow-violet-500/20",
+      label: "RLS BYPASSED",
+      dot: "bg-violet-400 shadow-violet-500/70",
+    },
+  }[verdict];
+
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: -8 }}
+      animate={{ opacity: 1, y: 0 }}
+      className={`border bg-gradient-to-b ${config.bg} rounded-2xl p-6 text-center shadow-lg ${config.glow}`}
+    >
+      {/* Verdict label */}
+      <div
+        className={`inline-flex items-center gap-2.5 mb-3`}
+      >
+        <div
+          className={`w-2.5 h-2.5 rounded-full ${config.dot} shadow-[0_0_12px_currentColor] animate-pulse`}
+        />
+        <span className={`text-3xl font-bold tracking-tight ${config.text}`}>
+          {config.label}
+        </span>
+      </div>
+
+      {/* Context line */}
+      <p className="text-sm text-muted-foreground">
+        as{" "}
+        <span className="font-mono text-foreground font-semibold">
+          {request.role}
+        </span>
+        {request.userId && request.role !== "anon" && (
+          <>
+            {" "}(uid:{" "}
+            <span className="font-mono text-foreground/70 text-xs">
+              {request.userId.length > 16
+                ? `${request.userId.slice(0, 16)}…`
+                : request.userId}
+            </span>
+            )
+          </>
+        )}{" "}
+        on{" "}
+        <span className="font-mono text-foreground font-semibold">
+          {request.tableName}
+        </span>
+        <span className="font-mono text-muted-foreground">
+          .{request.command}
+        </span>
+      </p>
+
+      {/* Stats strip */}
+      {verdict !== "bypass" && (
+        <div className="flex items-center justify-center gap-5 mt-4 pt-4 border-t border-border/30 text-xs text-muted-foreground">
+          <span>
+            <span className="text-foreground font-semibold">{stats.total}</span>{" "}
+            policies
+          </span>
+          <span className="w-px h-3 bg-border/50" />
+          <span>
+            <span className="text-emerald-400 font-semibold">{stats.passed}</span>{" "}
+            passed
+          </span>
+          <span className="w-px h-3 bg-border/50" />
+          <span>
+            <span className="text-red-400 font-semibold">{stats.failed}</span>{" "}
+            failed
+          </span>
+          <span className="w-px h-3 bg-border/50" />
+          <span>
+            <span className="text-muted-foreground font-semibold">{stats.skipped}</span>{" "}
+            skipped
+          </span>
+        </div>
+      )}
+    </motion.div>
+  );
+}
+
+// ──────────────────────────────────────────────────────────
+// History mini-chip
+// ──────────────────────────────────────────────────────────
+function HistoryChip({
+  entry,
+  onClick,
+}: {
+  entry: HistoryEntry;
+  onClick: () => void;
+}) {
+  const color =
+    entry.result.verdict === "allowed"
+      ? "border-emerald-500/20 text-emerald-400"
+      : entry.result.verdict === "bypass"
+        ? "border-violet-500/20 text-violet-400"
+        : "border-red-500/20 text-red-400";
+
+  return (
+    <button
+      onClick={onClick}
+      className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg border ${color} bg-card/50 text-[11px] font-mono hover:bg-secondary/30 transition-colors whitespace-nowrap`}
+    >
+      <span
+        className={`w-1.5 h-1.5 rounded-full ${
+          entry.result.verdict === "allowed"
+            ? "bg-emerald-400"
+            : entry.result.verdict === "bypass"
+              ? "bg-violet-400"
+              : "bg-red-400"
+        }`}
+      />
+      {entry.label}
+    </button>
+  );
+}
+
+// ──────────────────────────────────────────────────────────
+// Main component
+// ──────────────────────────────────────────────────────────
+const DEFAULT_TABLE = "documents";
+const DEFAULT_ACTION: SqlCommand = "SELECT";
+
 export default function SimulatorPage() {
+  // ── Config state ────────────────────────────────────────
   const [role, setRole] = useState("authenticated");
-  const [userId, setUserId] = useState("usr_a1b2c3d4");
-  const [table, setTable] = useState("experiments");
-  const [action, setAction] = useState<ActionType>("SELECT");
-  const [payload, setPayload] = useState(DUMMY_PAYLOADS['experiments']);
-  
-  const [isSimulating, setIsSimulating] = useState(false);
+  const [userId, setUserId] = useState(SAMPLE_UIDS[0]);
+  const [table, setTable] = useState(DEFAULT_TABLE);
+  const [action, setAction] = useState<SqlCommand>(DEFAULT_ACTION);
+  const [payloadText, setPayloadText] = useState(
+    JSON.stringify(DEMO_TABLES[0].samplePayload, null, 2),
+  );
+  const [payloadError, setPayloadError] = useState<string | null>(null);
+  const [showJwtClaims, setShowJwtClaims] = useState(false);
+  const [jwtClaimsText, setJwtClaimsText] = useState("{}");
+
+  // ── Policy data ─────────────────────────────────────────
+  const [policies, setPolicies] = useState<RlsPolicy[]>(DEMO_POLICIES);
+  const [tables, setTables] = useState<TableMeta[]>(DEMO_TABLES);
+  const [dataSource, setDataSource] = useState<"demo" | "api">("demo");
+  const [loadingPolicies, setLoadingPolicies] = useState(false);
+  const [policyError, setPolicyError] = useState<string | null>(null);
+
+  // ── Simulation state ─────────────────────────────────────
+  const [isRunning, setIsRunning] = useState(false);
   const [result, setResult] = useState<SimulationResult | null>(null);
+  const [activeTab, setActiveTab] = useState("chain");
+  const [history, setHistory] = useState<HistoryEntry[]>([]);
 
-  const generateUuid = () => {
-    const chars = 'abcdef0123456789';
-    let res = 'usr_';
-    for (let i = 0; i < 8; i++) res += chars.charAt(Math.floor(Math.random() * chars.length));
-    setUserId(res);
-  };
+  const payloadRef = useRef<HTMLTextAreaElement>(null);
 
-  const handleLoadExample = () => {
-    setPayload(DUMMY_PAYLOADS[table] || '{\n  "id": "123"\n}');
-  };
-
-  const runSimulation = () => {
-    setIsSimulating(true);
-    
-    setTimeout(() => {
-      // Deterministic simulation logic
-      let allowed = false;
-      const isOwner = userId.startsWith('usr_a');
-      const steps = [];
-      const policies = [];
-      const visibleRows = [];
-
-      steps.push({ text: `Role check: Request role "${role}" initiated.`, status: 'pass' as const });
-
-      if (role === 'service_role') {
-        allowed = true;
-        steps.push({ text: `Policy lookup: Found 1 applicable policy for "service_role" bypass.`, status: 'pass' as const });
-        steps.push({ text: `Expression eval: auth.role() = 'service_role' evaluated to TRUE.`, status: 'pass' as const });
-        steps.push({ text: `Final decision: PERMISSIVE policy matched — access GRANTED (service bypass).`, status: 'pass' as const });
-        
-        policies.push({
-          name: "service_role_bypass",
-          table: table,
-          type: "PERMISSIVE" as const,
-          expression: "auth.role() = 'service_role'",
-          result: "PASS" as const
-        });
-        
-        if (action === 'SELECT') {
-          visibleRows.push({ id: `${table.substring(0,3)}_001`, owner_id: 'usr_xyz123' });
-          visibleRows.push({ id: `${table.substring(0,3)}_002`, owner_id: 'usr_abc987' });
-        }
-      } else if (role === 'anon') {
-        if (action === 'SELECT' && (table === 'experiments' || table === 'models' || table === 'datasets')) {
-          allowed = true;
-          steps.push({ text: `Policy lookup: Found public policy for "${table}".`, status: 'pass' as const });
-          steps.push({ text: `Expression eval: is_public = true evaluated to TRUE.`, status: 'pass' as const });
-          steps.push({ text: `Row filter applied: 2 of 24 rows visible after RLS filter.`, status: 'pass' as const });
-          steps.push({ text: `Final decision: PERMISSIVE policy matched — access GRANTED for public rows.`, status: 'pass' as const });
-          
-          policies.push({
-            name: `${table}_select_public`,
-            table: table,
-            type: "PERMISSIVE" as const,
-            expression: "is_public = true",
-            result: "PASS" as const
-          });
-
-          visibleRows.push({ id: 'pub_01', name: 'Public resource', is_public: true });
-          visibleRows.push({ id: 'pub_02', name: 'Open dataset', is_public: true });
-        } else {
-          steps.push({ text: `Policy lookup: No public policies found for ${action} on ${table}.`, status: 'fail' as const });
-          steps.push({ text: `Final decision: No PERMISSIVE policy matched — access DENIED.`, status: 'fail' as const });
-        }
-      } else if (role === 'authenticated') {
-        if (action === 'SELECT' || action === 'INSERT') {
-          if (isOwner) {
-            allowed = true;
-            steps.push({ text: `Policy lookup: Found applicable policies for ${table} ${action}.`, status: 'pass' as const });
-            steps.push({ text: `Expression eval: owner_id = auth.uid() evaluated to TRUE (user_id matches).`, status: 'pass' as const });
-            if (action === 'SELECT') steps.push({ text: `Row filter applied: 4 of 8 rows visible after RLS filter.`, status: 'pass' as const });
-            steps.push({ text: `Final decision: PERMISSIVE policy matched — access GRANTED.`, status: 'pass' as const });
-            
-            policies.push({
-              name: `${table}_${action.toLowerCase()}_own`,
-              table: table,
-              type: "PERMISSIVE" as const,
-              expression: action === 'SELECT' ? "owner_id = auth.uid()" : "auth.uid() IS NOT NULL",
-              result: "PASS" as const
-            });
-
-            if (action === 'SELECT') {
-              visibleRows.push({ id: 'res_1', owner_id: userId, status: 'active' });
-              visibleRows.push({ id: 'res_2', owner_id: userId, status: 'archived' });
-            }
-          } else {
-            steps.push({ text: `Policy lookup: Found applicable policies for ${table} ${action}.`, status: 'pass' as const });
-            steps.push({ text: `Expression eval: owner_id = auth.uid() evaluated to FALSE.`, status: 'fail' as const });
-            steps.push({ text: `Final decision: No PERMISSIVE policy matched — access DENIED.`, status: 'fail' as const });
-            
-            policies.push({
-              name: `${table}_${action.toLowerCase()}_own`,
-              table: table,
-              type: "PERMISSIVE" as const,
-              expression: action === 'SELECT' ? "owner_id = auth.uid()" : "auth.uid() IS NOT NULL",
-              result: "FAIL" as const
-            });
-          }
-        } else if (action === 'UPDATE' || action === 'DELETE') {
-          if (table === 'team_members' || table === 'api_keys') {
-            allowed = false;
-            steps.push({ text: `Policy lookup: Found RESTRICTIVE policy for ${table} ${action}.`, status: 'pass' as const });
-            steps.push({ text: `Expression eval: RESTRICTIVE policy evaluated to FALSE.`, status: 'fail' as const });
-            steps.push({ text: `Final decision: RESTRICTIVE policy violation — access DENIED.`, status: 'fail' as const });
-            
-            policies.push({
-              name: `${table}_restrict_${action.toLowerCase()}`,
-              table: table,
-              type: "RESTRICTIVE" as const,
-              expression: "role = 'admin'",
-              result: "FAIL" as const
-            });
-          } else {
-            if (isOwner) {
-              allowed = true;
-              steps.push({ text: `Policy lookup: Found applicable policies for ${table} ${action}.`, status: 'pass' as const });
-              steps.push({ text: `Expression eval: owner_id = auth.uid() evaluated to TRUE.`, status: 'pass' as const });
-              steps.push({ text: `Final decision: PERMISSIVE policy matched — access GRANTED.`, status: 'pass' as const });
-              
-              policies.push({
-                name: `${table}_${action.toLowerCase()}_own`,
-                table: table,
-                type: "PERMISSIVE" as const,
-                expression: "owner_id = auth.uid()",
-                result: "PASS" as const
-              });
-            } else {
-              steps.push({ text: `Policy lookup: Found applicable policies for ${table} ${action}.`, status: 'pass' as const });
-              steps.push({ text: `Expression eval: owner_id = auth.uid() evaluated to FALSE.`, status: 'fail' as const });
-              steps.push({ text: `Final decision: No PERMISSIVE policy matched — access DENIED.`, status: 'fail' as const });
-              
-              policies.push({
-                name: `${table}_${action.toLowerCase()}_own`,
-                table: table,
-                type: "PERMISSIVE" as const,
-                expression: "owner_id = auth.uid()",
-                result: "FAIL" as const
-              });
-            }
-          }
-        }
+  // ── Keyboard shortcut: Cmd/Ctrl + Enter ─────────────────
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+        e.preventDefault();
+        handleRunSimulation();
       }
+    };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  });
 
-      setResult({
-        allowed,
+  // ── Sync payload when table changes ─────────────────────
+  useEffect(() => {
+    const meta =
+      tables.find((t) => t.tableName === table) ??
+      DEMO_TABLES.find((t) => t.tableName === table);
+    if (meta) {
+      setPayloadText(JSON.stringify(meta.samplePayload, null, 2));
+      setPayloadError(null);
+    }
+  }, [table]);
+
+  // ── Disable userId when anon / service_role ──────────────
+  useEffect(() => {
+    if (role === "anon") setUserId("");
+    else if (role === "service_role") setUserId("");
+    else if (!userId) setUserId(SAMPLE_UIDS[0]);
+  }, [role]);
+
+  // ── Policy fetching ─────────────────────────────────────
+  const fetchPoliciesFromApi = useCallback(
+    async (projectId: string, token: string) => {
+      setLoadingPolicies(true);
+      setPolicyError(null);
+      try {
+        const [policiesRes, tablesRes] = await Promise.all([
+          fetch(`/api/projects/${projectId}/policies`, {
+            headers: { Authorization: `Bearer ${token}` },
+          }),
+          fetch(`/api/projects/${projectId}/tables`, {
+            headers: { Authorization: `Bearer ${token}` },
+          }),
+        ]);
+
+        if (!policiesRes.ok) throw new Error(`HTTP ${policiesRes.status}`);
+
+        const policiesData: Array<{
+          schema: string;
+          tableName: string;
+          policyName: string;
+          policyType: "PERMISSIVE" | "RESTRICTIVE";
+          command: string;
+          role: string;
+          expression: string | null;
+          checkExpression: string | null;
+        }> = await policiesRes.json();
+
+        const mapped: RlsPolicy[] = policiesData.map((p, idx) => ({
+          id: `api_${idx}`,
+          schemaName: p.schema ?? "public",
+          tableName: p.tableName,
+          policyName: p.policyName,
+          policyType: p.policyType,
+          command: p.command as RlsPolicy["command"],
+          role: p.role ?? "public",
+          usingExpression: p.expression ?? null,
+          checkExpression: p.checkExpression ?? null,
+        }));
+
+        setPolicies(mapped);
+        setDataSource("api");
+
+        // Tables
+        if (tablesRes.ok) {
+          const tablesData: Array<{
+            schema: string;
+            name: string;
+            estimatedRowCount: number | null;
+            hasRls: boolean;
+            rlsEnabled: boolean;
+            policyCount: number;
+          }> = await tablesRes.json();
+
+          const mappedTables: TableMeta[] = tablesData.map((t) => ({
+            schemaName: t.schema,
+            tableName: t.name,
+            hasRls: t.hasRls,
+            rlsForced: false,
+            policyCount: t.policyCount,
+            samplePayload: { id: "example-id" },
+          }));
+          setTables(mappedTables.length > 0 ? mappedTables : DEMO_TABLES);
+          if (
+            mappedTables.length > 0 &&
+            !mappedTables.find((t) => t.tableName === table)
+          ) {
+            setTable(mappedTables[0].tableName);
+          }
+        }
+      } catch (err) {
+        setPolicyError(
+          err instanceof Error ? err.message : "Failed to load policies",
+        );
+        // Fall back to demo data
+        setPolicies(DEMO_POLICIES);
+        setTables(DEMO_TABLES);
+        setDataSource("demo");
+      } finally {
+        setLoadingPolicies(false);
+      }
+    },
+    [table],
+  );
+
+  // ── Simulation ──────────────────────────────────────────
+  const handleRunSimulation = useCallback(() => {
+    if (isRunning) return;
+
+    // Validate payload
+    let payload: Record<string, unknown> = {};
+    try {
+      const raw = JSON.parse(payloadText);
+      if (typeof raw !== "object" || Array.isArray(raw)) {
+        throw new Error("Payload must be a JSON object");
+      }
+      payload = raw;
+      setPayloadError(null);
+    } catch (e) {
+      setPayloadError(e instanceof Error ? e.message : "Invalid JSON");
+      return;
+    }
+
+    let jwtClaims: Record<string, unknown> = {};
+    try {
+      jwtClaims = JSON.parse(jwtClaimsText) ?? {};
+    } catch {
+      jwtClaims = {};
+    }
+
+    setIsRunning(true);
+
+    // Micro-delay for animation effect
+    setTimeout(() => {
+      const tablePolicies =
+        dataSource === "demo"
+          ? getDemoPoliciesForTable(table)
+          : policies.filter((p) => p.tableName === table);
+
+      const sim = runSimulation({
+        policies: tablePolicies,
+        command: action,
+        tableName: table,
         role,
-        table,
-        action,
         userId,
-        timestamp: new Date().toLocaleTimeString(),
-        steps,
-        policies,
-        visibleRows: visibleRows.length > 0 ? visibleRows : undefined
+        payload,
+        jwtClaims,
+        source: dataSource,
       });
-      setIsSimulating(false);
-    }, 600);
-  };
+
+      setResult(sim);
+      setActiveTab("chain");
+
+      // Add to history
+      const label = `${role.slice(0, 4)}·${table.slice(0, 6)}·${action}`;
+      setHistory((prev) => [
+        { result: sim, label },
+        ...prev.slice(0, 7),
+      ]);
+
+      setIsRunning(false);
+    }, 300);
+  }, [
+    isRunning,
+    payloadText,
+    jwtClaimsText,
+    role,
+    userId,
+    table,
+    action,
+    policies,
+    dataSource,
+  ]);
 
   const handleReset = () => {
     setResult(null);
+    setPayloadError(null);
   };
+
+  const handleHistoryReplay = (entry: HistoryEntry) => {
+    setResult(entry.result);
+    setRole(entry.result.request.role);
+    setUserId(entry.result.request.userId);
+    setTable(entry.result.request.tableName);
+    setAction(entry.result.request.command);
+    setPayloadText(
+      JSON.stringify(entry.result.request.payload, null, 2),
+    );
+    setActiveTab("chain");
+  };
+
+  const tableOptions = tables.length > 0 ? tables : DEMO_TABLES;
 
   return (
     <DashboardLayout>
-      {/* Header */}
-      <header className="h-16 border-b border-border bg-card/50 px-6 flex items-center justify-between sticky top-0 z-30 backdrop-blur-xl">
-        <div className="flex items-center gap-2">
+      {/* ── Page header ─────────────────────────────────── */}
+      <header className="h-14 border-b border-border bg-card/50 px-6 flex items-center justify-between sticky top-0 z-30 backdrop-blur-xl shrink-0">
+        <div className="flex items-center gap-2.5">
           <FlaskConical className="w-5 h-5 text-primary" />
-          <h1 className="text-lg font-bold tracking-tight">Simulator</h1>
+          <h1 className="text-base font-bold tracking-tight">
+            Policy Simulator
+          </h1>
+          {/* Mode badge */}
+          <span
+            className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full border ${
+              dataSource === "api"
+                ? "bg-primary/10 text-primary border-primary/20"
+                : "bg-secondary/60 text-muted-foreground border-border/50"
+            }`}
+          >
+            {dataSource === "api" ? "Live" : "Demo"}
+          </span>
+          {loadingPolicies && (
+            <Loader2 className="w-4 h-4 text-muted-foreground animate-spin" />
+          )}
+        </div>
+
+        <div className="flex items-center gap-2">
+          {dataSource === "demo" && (
+            <Link href="/projects">
+              <a className="flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground px-3 py-1.5 rounded-md hover:bg-secondary/50 transition-colors border border-border/50">
+                <Plus className="w-3.5 h-3.5" />
+                Connect project for live data
+              </a>
+            </Link>
+          )}
+          {result && (
+            <button
+              onClick={handleReset}
+              className="flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground px-3 py-1.5 rounded-md hover:bg-secondary/50 transition-colors"
+              data-testid="btn-reset-simulation"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Reset
+            </button>
+          )}
         </div>
       </header>
 
-      <div className="flex flex-col lg:flex-row h-[calc(100dvh-4rem)]">
-        
-        {/* LEFT PANEL - Configuration */}
-        <div className="w-full lg:w-[40%] border-r border-border bg-card flex flex-col h-full overflow-y-auto">
-          <div className="p-6 space-y-6">
-            <div>
-              <h2 className="text-xl font-bold tracking-tight">Simulation Request</h2>
-              <p className="text-sm text-muted-foreground mt-1">Configure user context and payload to test RLS policies.</p>
-            </div>
-
-            <div className="space-y-4">
-              <div className="space-y-2">
-                <label className="text-sm font-medium">Role</label>
-                <Select value={role} onValueChange={setRole}>
-                  <SelectTrigger className="bg-background" data-testid="select-sim-role">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="authenticated">authenticated</SelectItem>
-                    <SelectItem value="anon">anon</SelectItem>
-                    <SelectItem value="service_role">service_role</SelectItem>
-                    <SelectItem value="admin">admin</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <div className="space-y-2">
-                <label className="text-sm font-medium">User ID (auth.uid())</label>
-                <div className="flex gap-2">
-                  <input 
-                    type="text" 
-                    value={userId}
-                    onChange={(e) => setUserId(e.target.value)}
-                    placeholder="e.g. usr_a1b2c3d4"
-                    className="flex-1 bg-background border border-border rounded-md px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-primary font-mono"
-                    data-testid="input-sim-userid"
-                    disabled={role === 'anon' || role === 'service_role'}
-                  />
-                  <button 
-                    onClick={generateUuid}
-                    disabled={role === 'anon' || role === 'service_role'}
-                    className="px-3 py-2 bg-secondary border border-border rounded-md text-sm font-medium hover:bg-secondary/70 disabled:opacity-50 transition-colors"
-                    data-testid="btn-sim-generate-uuid"
-                  >
-                    Random
-                  </button>
+      {/* ── Main layout ─────────────────────────────────── */}
+      <div className="flex h-[calc(100dvh-3.5rem)] overflow-hidden">
+        {/* ════════════════════════════════════════════════
+            LEFT PANEL — Request Builder
+        ════════════════════════════════════════════════ */}
+        <div className="w-[38%] min-w-[300px] max-w-[440px] border-r border-border bg-card flex flex-col h-full overflow-y-auto shrink-0">
+          <div className="p-5 space-y-5">
+            {/* Policy source error */}
+            {policyError && (
+              <div className="flex items-start gap-2 p-3 rounded-lg bg-amber-500/8 border border-amber-500/20 text-xs text-amber-300">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-medium">Could not load live policies</p>
+                  <p className="text-amber-300/70 mt-0.5">{policyError} — using demo data</p>
                 </div>
               </div>
+            )}
 
-              <div className="space-y-2">
-                <label className="text-sm font-medium">Table</label>
-                <Select value={table} onValueChange={(v) => { setTable(v); setPayload(DUMMY_PAYLOADS[v] || '{}'); }}>
-                  <SelectTrigger className="bg-background" data-testid="select-sim-table">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="experiments">experiments</SelectItem>
-                    <SelectItem value="runs">runs</SelectItem>
-                    <SelectItem value="models">models</SelectItem>
-                    <SelectItem value="datasets">datasets</SelectItem>
-                    <SelectItem value="team_members">team_members</SelectItem>
-                    <SelectItem value="api_keys">api_keys</SelectItem>
-                    <SelectItem value="checkpoints">checkpoints</SelectItem>
-                    <SelectItem value="artifacts">artifacts</SelectItem>
-                  </SelectContent>
-                </Select>
+            {/* ── Section: Role ──────────────────────────── */}
+            <div className="space-y-2.5">
+              <label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                Role
+              </label>
+              <div className="space-y-1.5">
+                {ROLES.map((r) => {
+                  const Icon = r.icon;
+                  const isActive = role === r.id;
+                  return (
+                    <button
+                      key={r.id}
+                      onClick={() => setRole(r.id)}
+                      data-testid={`btn-role-${r.id}`}
+                      className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg border text-left transition-all ${
+                        isActive
+                          ? `${r.color} border-current/30 shadow-sm`
+                          : "bg-background/50 border-border/50 hover:border-border text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      <Icon className={`w-4 h-4 shrink-0 ${isActive ? "" : "text-muted-foreground"}`} />
+                      <div className="flex-1 min-w-0">
+                        <div className={`text-xs font-mono font-semibold ${isActive ? "" : "text-foreground/80"}`}>
+                          {r.label}
+                        </div>
+                        <div className="text-[10px] text-muted-foreground/70 mt-0.5">
+                          {r.description}
+                        </div>
+                      </div>
+                      {isActive && (
+                        <div className="w-1.5 h-1.5 rounded-full bg-current shrink-0" />
+                      )}
+                    </button>
+                  );
+                })}
+
+                {/* Custom role input */}
+                {!ROLES.find((r) => r.id === role) && (
+                  <div className="px-3.5 py-2.5 rounded-lg border border-primary/30 bg-primary/5 text-xs font-mono text-primary">
+                    custom: {role}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* ── Section: User ID ───────────────────────── */}
+            <div className="space-y-2">
+              <label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                User ID{" "}
+                <span className="normal-case font-normal text-muted-foreground/60">
+                  (auth.uid())
+                </span>
+              </label>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={userId}
+                  onChange={(e) => setUserId(e.target.value)}
+                  placeholder="e.g. usr_a1b2c3d4"
+                  disabled={role === "anon" || role === "service_role"}
+                  className="flex-1 bg-background border border-border rounded-md px-3 py-2 text-xs focus:outline-none focus:ring-1 focus:ring-primary font-mono disabled:opacity-40 transition-opacity"
+                  data-testid="input-sim-userid"
+                />
+                <button
+                  onClick={() => setUserId(randomUid())}
+                  disabled={role === "anon" || role === "service_role"}
+                  className="px-3 py-2 bg-secondary border border-border rounded-md text-xs font-medium hover:bg-secondary/70 disabled:opacity-40 transition-colors whitespace-nowrap"
+                  data-testid="btn-sim-generate-uuid"
+                >
+                  Random
+                </button>
               </div>
 
-              <div className="space-y-2">
-                <label className="text-sm font-medium">Action</label>
-                <div className="grid grid-cols-4 gap-1 p-1 bg-background border border-border rounded-lg">
-                  {['SELECT', 'INSERT', 'UPDATE', 'DELETE'].map((act) => (
+              {/* Quick-pick sample UIDs */}
+              {role === "authenticated" && (
+                <div className="flex gap-1.5 flex-wrap">
+                  {SAMPLE_UIDS.slice(0, 2).map((uid) => (
+                    <button
+                      key={uid}
+                      onClick={() => setUserId(uid)}
+                      className={`text-[10px] px-2 py-0.5 rounded border font-mono transition-colors ${
+                        userId === uid
+                          ? "border-primary/30 bg-primary/10 text-primary"
+                          : "border-border/50 text-muted-foreground hover:text-foreground hover:border-border"
+                      }`}
+                    >
+                      {uid}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* ── Section: Target ────────────────────────── */}
+            <div className="space-y-2">
+              <label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                Table
+              </label>
+              <select
+                value={table}
+                onChange={(e) => setTable(e.target.value)}
+                className="w-full bg-background border border-border rounded-md px-3 py-2 text-sm font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+                data-testid="select-sim-table"
+              >
+                {tableOptions.map((t) => (
+                  <option key={t.tableName} value={t.tableName}>
+                    {t.schemaName !== "public" ? `${t.schemaName}.` : ""}
+                    {t.tableName}
+                    {t.policyCount > 0 ? ` (${t.policyCount})` : ""}
+                  </option>
+                ))}
+              </select>
+
+              {/* Policy count for selected table */}
+              {(() => {
+                const tablePolicies =
+                  dataSource === "demo"
+                    ? getDemoPoliciesForTable(table)
+                    : policies.filter((p) => p.tableName === table);
+                return (
+                  <p className="text-[11px] text-muted-foreground/70">
+                    {tablePolicies.length} polic
+                    {tablePolicies.length === 1 ? "y" : "ies"} loaded for this
+                    table
+                    {dataSource === "demo" && (
+                      <span className="ml-1 text-amber-400/70">(demo)</span>
+                    )}
+                  </p>
+                );
+              })()}
+            </div>
+
+            {/* ── Section: Action ────────────────────────── */}
+            <div className="space-y-2">
+              <label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                Operation
+              </label>
+              <div className="grid grid-cols-4 gap-1 p-1 bg-background border border-border rounded-lg">
+                {(["SELECT", "INSERT", "UPDATE", "DELETE"] as SqlCommand[]).map(
+                  (act) => (
                     <button
                       key={act}
-                      onClick={() => setAction(act as ActionType)}
-                      className={`py-1.5 text-xs font-medium rounded-md transition-colors ${
-                        action === act 
-                          ? 'bg-card border border-border shadow-sm text-foreground' 
-                          : 'text-muted-foreground hover:text-foreground hover:bg-secondary/50'
+                      onClick={() => setAction(act)}
+                      className={`py-1.5 text-[11px] font-bold rounded-md transition-all ${
+                        action === act
+                          ? act === "DELETE"
+                            ? "bg-red-500/15 border border-red-500/20 text-red-400 shadow-sm"
+                            : act === "INSERT"
+                              ? "bg-emerald-500/15 border border-emerald-500/20 text-emerald-400 shadow-sm"
+                              : act === "UPDATE"
+                                ? "bg-amber-500/15 border border-amber-500/20 text-amber-400 shadow-sm"
+                                : "bg-primary/15 border border-primary/20 text-primary shadow-sm"
+                          : "text-muted-foreground hover:text-foreground hover:bg-secondary/50"
                       }`}
                       data-testid={`btn-sim-action-${act.toLowerCase()}`}
                     >
                       {act}
                     </button>
-                  ))}
-                </div>
+                  ),
+                )}
               </div>
+            </div>
 
-              <div className="space-y-2 pt-2">
-                <div className="flex justify-between items-end">
-                  <label className="text-sm font-medium">Request Payload (JSON)</label>
-                  <button 
-                    onClick={handleLoadExample}
-                    className="text-xs text-primary hover:underline"
-                    data-testid="btn-sim-load-example"
-                  >
-                    Load Example
-                  </button>
-                </div>
+            {/* ── Section: Payload ───────────────────────── */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                  {action === "INSERT" ? "New Row" : action === "UPDATE" ? "Updated Row" : "Row Data"}
+                  <span className="normal-case font-normal ml-1 text-muted-foreground/60">
+                    (JSON)
+                  </span>
+                </label>
+                <button
+                  onClick={() => {
+                    const meta =
+                      tables.find((t) => t.tableName === table) ??
+                      DEMO_TABLES.find((t) => t.tableName === table);
+                    if (meta) {
+                      setPayloadText(JSON.stringify(meta.samplePayload, null, 2));
+                      setPayloadError(null);
+                    }
+                  }}
+                  className="text-[10px] text-primary hover:underline"
+                  data-testid="btn-sim-load-example"
+                >
+                  Load example
+                </button>
+              </div>
+              <div className="relative">
                 <textarea
-                  value={payload}
-                  onChange={(e) => setPayload(e.target.value)}
-                  className="w-full h-48 bg-background border border-border rounded-md p-4 text-sm font-mono focus:outline-none focus:ring-1 focus:ring-primary resize-none"
+                  ref={payloadRef}
+                  value={payloadText}
+                  onChange={(e) => {
+                    setPayloadText(e.target.value);
+                    try {
+                      JSON.parse(e.target.value);
+                      setPayloadError(null);
+                    } catch {
+                      // don't show error while typing
+                    }
+                  }}
+                  onBlur={() => {
+                    try {
+                      JSON.parse(payloadText);
+                      setPayloadError(null);
+                    } catch (e) {
+                      setPayloadError(
+                        e instanceof Error ? e.message : "Invalid JSON",
+                      );
+                    }
+                  }}
+                  className={`w-full h-44 bg-background border rounded-md p-3.5 text-xs font-mono focus:outline-none focus:ring-1 resize-none leading-relaxed ${
+                    payloadError
+                      ? "border-red-500/50 focus:ring-red-500/50"
+                      : "border-border focus:ring-primary"
+                  }`}
                   data-testid="textarea-sim-payload"
                   spellCheck={false}
                 />
-                <p className="text-xs text-muted-foreground">The JSON object representing the row data being accessed or modified.</p>
               </div>
-            </div>
-
-            <div className="pt-4 space-y-3">
-              <button
-                onClick={runSimulation}
-                disabled={isSimulating}
-                className="w-full flex items-center justify-center gap-2 bg-primary text-primary-foreground py-2.5 rounded-md hover:bg-primary/90 transition-colors font-medium shadow-sm disabled:opacity-70"
-                data-testid="btn-run-simulation"
-              >
-                {isSimulating ? (
-                  <div className="w-4 h-4 rounded-full border-2 border-primary-foreground border-t-transparent animate-spin" />
-                ) : (
-                  <Play className="w-4 h-4" />
-                )}
-                Run Simulation
-              </button>
-              
-              {result && (
-                <button
-                  onClick={handleReset}
-                  className="w-full text-sm text-muted-foreground hover:text-foreground py-2 transition-colors"
-                  data-testid="btn-reset-simulation"
-                >
-                  Reset
-                </button>
+              {payloadError && (
+                <p className="text-[11px] text-red-400 flex items-center gap-1">
+                  <AlertTriangle className="w-3 h-3" />
+                  {payloadError}
+                </p>
               )}
             </div>
+
+            {/* ── Section: JWT Claims (advanced) ─────────── */}
+            <div className="space-y-2">
+              <button
+                onClick={() => setShowJwtClaims((v) => !v)}
+                className="flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground transition-colors"
+                data-testid="btn-sim-toggle-jwt"
+              >
+                {showJwtClaims ? (
+                  <ChevronUp className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                )}
+                Advanced: JWT claims (auth.jwt())
+              </button>
+              <AnimatePresence>
+                {showJwtClaims && (
+                  <motion.div
+                    initial={{ height: 0, opacity: 0 }}
+                    animate={{ height: "auto", opacity: 1 }}
+                    exit={{ height: 0, opacity: 0 }}
+                    className="overflow-hidden"
+                  >
+                    <textarea
+                      value={jwtClaimsText}
+                      onChange={(e) => setJwtClaimsText(e.target.value)}
+                      className="w-full h-24 bg-background border border-border rounded-md p-3 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary resize-none"
+                      data-testid="textarea-sim-jwt-claims"
+                      spellCheck={false}
+                    />
+                    <p className="text-[10px] text-muted-foreground/60 mt-1">
+                      Extra JWT claims injected into auth.jwt()-&gt;&gt;'key'
+                      expressions
+                    </p>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
+          </div>
+
+          {/* ── Run button (sticky bottom) ─────────────────── */}
+          <div className="sticky bottom-0 p-4 border-t border-border/50 bg-card/90 backdrop-blur-md space-y-2.5 mt-auto">
+            <button
+              onClick={handleRunSimulation}
+              disabled={isRunning || !!payloadError}
+              className="w-full flex items-center justify-center gap-2.5 bg-primary text-primary-foreground py-2.5 rounded-lg hover:bg-primary/90 active:scale-[0.99] transition-all font-semibold text-sm shadow-lg shadow-primary/25 disabled:opacity-60"
+              data-testid="btn-run-simulation"
+            >
+              {isRunning ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Play className="w-4 h-4" />
+              )}
+              Run Simulation
+              <kbd className="ml-auto text-[10px] font-mono opacity-60 bg-white/10 px-1.5 py-0.5 rounded">
+                ⌘↵
+              </kbd>
+            </button>
+
+            {/* History chips */}
+            {history.length > 0 && (
+              <div>
+                <div className="flex items-center gap-1 mb-1.5">
+                  <History className="w-3 h-3 text-muted-foreground/60" />
+                  <span className="text-[10px] text-muted-foreground/60 uppercase tracking-wider">
+                    History
+                  </span>
+                </div>
+                <div className="flex gap-1.5 flex-wrap">
+                  {history.map((entry, idx) => (
+                    <HistoryChip
+                      key={`${entry.result.id}-${idx}`}
+                      entry={entry}
+                      onClick={() => handleHistoryReplay(entry)}
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </div>
 
-        {/* RIGHT PANEL - Results */}
-        <div className="w-full lg:w-[60%] bg-background flex flex-col h-full overflow-y-auto">
-          {!result ? (
-            <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-muted-foreground">
-              <div className="w-16 h-16 rounded-2xl bg-secondary flex items-center justify-center mb-4">
-                <FlaskConical className="w-8 h-8 text-muted-foreground" />
-              </div>
-              <h3 className="text-lg font-medium text-foreground mb-2">No simulation run yet</h3>
-              <p className="max-w-xs text-sm">Configure your request in the left panel and click Run Simulation to see how your RLS policies evaluate.</p>
-            </div>
-          ) : (
-            <AnimatePresence mode="wait">
-              <motion.div 
-                key={result.timestamp}
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.3 }}
-                className="flex flex-col h-full"
+        {/* ════════════════════════════════════════════════
+            RIGHT PANEL — Results
+        ════════════════════════════════════════════════ */}
+        <div className="flex-1 flex flex-col h-full overflow-hidden bg-background">
+          <AnimatePresence mode="wait">
+            {!result ? (
+              /* ── Empty state ──────────────────────────── */
+              <motion.div
+                key="empty"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                className="flex-1 flex flex-col items-center justify-center p-8 text-center"
               >
-                {/* Result Header */}
-                <div className="p-8 border-b border-border bg-card/30 flex flex-col items-center justify-center text-center shrink-0 min-h-[220px]">
-                  <div 
-                    className={`inline-flex items-center gap-2 px-6 py-2 rounded-full border mb-4 shadow-lg ${
-                      result.allowed 
-                        ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-400 shadow-emerald-500/10' 
-                        : 'bg-destructive/10 border-destructive/20 text-destructive shadow-destructive/10'
-                    }`}
-                  >
-                    {result.allowed ? <CheckCircle2 className="w-6 h-6" /> : <XCircle className="w-6 h-6" />}
-                    <span className="text-2xl font-bold tracking-tight">
-                      {result.allowed ? 'ALLOWED' : 'DENIED'}
-                    </span>
-                  </div>
-                  <h3 className="text-lg font-medium">
-                    as <span className="font-mono text-primary">{result.role}</span> on <span className="font-mono text-muted-foreground">{result.table}.{result.action}</span>
-                  </h3>
-                  <p className="text-xs text-muted-foreground mt-4">Simulated at {result.timestamp}</p>
+                <div className="w-20 h-20 rounded-3xl bg-secondary/60 flex items-center justify-center mb-5 border border-border/50">
+                  <FlaskConical className="w-10 h-10 text-muted-foreground/50" />
                 </div>
-
-                {/* Result Body (Tabs) */}
-                <div className="flex-1 p-6">
-                  <Tabs defaultValue="explanation" className="w-full">
-                    <TabsList className="mb-6 bg-card border border-border">
-                      <TabsTrigger value="explanation" data-testid="tab-sim-explanation">Explanation</TabsTrigger>
-                      <TabsTrigger value="policies" data-testid="tab-sim-policies">Matched Policies</TabsTrigger>
-                      {(result.action === 'SELECT' || result.action === 'UPDATE') && (
-                        <TabsTrigger value="rows" data-testid="tab-sim-rows">Row Preview</TabsTrigger>
-                      )}
-                    </TabsList>
-
-                    <TabsContent value="explanation" className="space-y-4 outline-none">
-                      <div className="bg-card border border-border rounded-xl overflow-hidden shadow-sm">
-                        <div className="px-5 py-3 border-b border-border/50 bg-secondary/30 font-medium text-sm">
-                          Evaluation Steps
-                        </div>
-                        <div className="p-5 space-y-4">
-                          {result.steps.map((step, idx) => (
-                            <div key={idx} className="flex gap-4 items-start">
-                              <div className="w-6 h-6 rounded-full bg-secondary shrink-0 flex items-center justify-center text-xs font-mono text-muted-foreground border border-border mt-0.5">
-                                {idx + 1}
-                              </div>
-                              <div className="flex gap-3 pt-1 w-full">
-                                <div className="mt-1 shrink-0">
-                                  {step.status === 'pass' && <div className="w-2.5 h-2.5 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.5)]" />}
-                                  {step.status === 'fail' && <div className="w-2.5 h-2.5 rounded-full bg-destructive shadow-[0_0_8px_rgba(248,113,113,0.5)]" />}
-                                  {step.status === 'skip' && <div className="w-2.5 h-2.5 rounded-full bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.5)]" />}
-                                </div>
-                                <div className="text-sm text-foreground leading-relaxed">{step.text}</div>
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    </TabsContent>
-
-                    <TabsContent value="policies" className="outline-none">
-                      <div className="bg-card border border-border rounded-xl overflow-hidden shadow-sm">
-                        <div className="px-5 py-3 border-b border-border/50 bg-secondary/30 font-medium text-sm">
-                          Evaluated Policies ({result.policies.length})
-                        </div>
-                        {result.policies.length === 0 ? (
-                          <div className="p-8 text-center text-sm text-muted-foreground">
-                            No policies applied to this request.
-                          </div>
-                        ) : (
-                          <div className="divide-y divide-border/50">
-                            {result.policies.map((p, idx) => (
-                              <div key={idx} className="p-5 flex flex-col gap-3">
-                                <div className="flex justify-between items-start">
-                                  <div>
-                                    <div className="font-medium text-sm">{p.name}</div>
-                                    <div className="text-xs font-mono text-muted-foreground mt-1">ON {p.table}</div>
-                                  </div>
-                                  <div className="flex items-center gap-2">
-                                    <PolicyTypeBadge type={p.type} />
-                                    <div className={`text-[10px] font-bold px-2 py-0.5 rounded ${
-                                      p.result === 'PASS' ? 'bg-emerald-500/20 text-emerald-400' :
-                                      p.result === 'FAIL' ? 'bg-destructive/20 text-destructive' :
-                                      'bg-amber-500/20 text-amber-400'
-                                    }`}>
-                                      {p.result}
-                                    </div>
-                                  </div>
-                                </div>
-                                <div className="bg-secondary/50 p-3 rounded-md font-mono text-xs text-muted-foreground border border-border/50">
-                                  {p.expression}
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    </TabsContent>
-
-                    {(result.action === 'SELECT' || result.action === 'UPDATE') && (
-                      <TabsContent value="rows" className="outline-none">
-                        <div className="bg-card border border-border rounded-xl overflow-hidden shadow-sm">
-                          <div className="px-5 py-3 border-b border-border/50 bg-secondary/30 font-medium text-sm flex justify-between">
-                            <span>Returned Rows</span>
-                            <span className="text-muted-foreground font-normal">{result.visibleRows?.length || 0} visible</span>
-                          </div>
-                          <div className="p-0">
-                            {!result.visibleRows || result.visibleRows.length === 0 ? (
-                              <div className="flex flex-col items-center justify-center p-12 text-center">
-                                <AlertTriangle className="w-8 h-8 text-destructive/50 mb-3" />
-                                <p className="text-sm text-muted-foreground">No rows returned.<br/>Access denied by RLS policy or table is empty.</p>
-                              </div>
-                            ) : (
-                              <div className="overflow-x-auto">
-                                <table className="w-full text-sm text-left">
-                                  <thead className="bg-secondary/30 text-xs uppercase text-muted-foreground border-b border-border">
-                                    <tr>
-                                      {Object.keys(result.visibleRows[0]).map(k => (
-                                        <th key={k} className="px-4 py-3 font-medium">{k}</th>
-                                      ))}
-                                    </tr>
-                                  </thead>
-                                  <tbody className="divide-y divide-border/50">
-                                    {result.visibleRows.map((row, idx) => (
-                                      <tr key={idx} className="hover:bg-secondary/20">
-                                        {Object.values(row).map((v: any, i) => (
-                                          <td key={i} className="px-4 py-3 font-mono text-xs">
-                                            {typeof v === 'boolean' ? (v ? 'true' : 'false') : String(v)}
-                                          </td>
-                                        ))}
-                                      </tr>
-                                    ))}
-                                  </tbody>
-                                </table>
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      </TabsContent>
-                    )}
-                  </Tabs>
+                <h3 className="text-lg font-semibold text-foreground mb-2">
+                  Ready to simulate
+                </h3>
+                <p className="text-sm text-muted-foreground max-w-sm leading-relaxed mb-6">
+                  Configure your request on the left, then click{" "}
+                  <strong className="text-foreground">Run Simulation</strong> to
+                  see a step-by-step evaluation of your RLS policies.
+                </p>
+                <div className="space-y-2 text-xs text-muted-foreground/70 text-left bg-secondary/30 border border-border/30 rounded-xl p-4 max-w-xs w-full">
+                  <div className="flex items-center gap-2">
+                    <Cpu className="w-3.5 h-3.5 text-primary/70" />
+                    <span>Evaluates all matching policies</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Database className="w-3.5 h-3.5 text-primary/70" />
+                    <span>Resolves expression values from your row data</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Info className="w-3.5 h-3.5 text-primary/70" />
+                    <span>Explains exactly which policy allowed or denied</span>
+                  </div>
                 </div>
               </motion.div>
-            </AnimatePresence>
-          )}
-        </div>
+            ) : (
+              /* ── Results ──────────────────────────────── */
+              <motion.div
+                key={result.id}
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                className="flex-1 overflow-y-auto"
+              >
+                <div className="p-6 space-y-5 max-w-3xl mx-auto">
+                  {/* Verdict banner */}
+                  <VerdictBanner result={result} />
 
+                  {/* Tabs */}
+                  <Tabs
+                    value={activeTab}
+                    onValueChange={setActiveTab}
+                    className="w-full"
+                  >
+                    <TabsList className="bg-card border border-border mb-4">
+                      <TabsTrigger
+                        value="chain"
+                        className="flex items-center gap-1.5 text-xs"
+                        data-testid="tab-sim-chain"
+                      >
+                        <Cpu className="w-3.5 h-3.5" />
+                        Policy Chain
+                      </TabsTrigger>
+                      <TabsTrigger
+                        value="sql"
+                        className="flex items-center gap-1.5 text-xs"
+                        data-testid="tab-sim-sql"
+                      >
+                        <Database className="w-3.5 h-3.5" />
+                        SQL Trace
+                      </TabsTrigger>
+                      <TabsTrigger
+                        value="rows"
+                        className="flex items-center gap-1.5 text-xs"
+                        data-testid="tab-sim-rows"
+                      >
+                        <FlaskConical className="w-3.5 h-3.5" />
+                        Row Data
+                      </TabsTrigger>
+                    </TabsList>
+
+                    {/* Policy Chain */}
+                    <TabsContent value="chain" className="outline-none mt-0">
+                      <PolicyChain result={result} />
+                    </TabsContent>
+
+                    {/* SQL Trace */}
+                    <TabsContent value="sql" className="outline-none mt-0">
+                      <div className="space-y-3">
+                        <p className="text-xs text-muted-foreground leading-relaxed">
+                          This is the effective SQL that PostgreSQL would execute
+                          to enforce Row Level Security for this request. The
+                          USING/WITH CHECK clauses from matching PERMISSIVE
+                          policies are combined with OR; RESTRICTIVE policies use
+                          AND.
+                        </p>
+                        <SqlTrace trace={result.sqlTrace} />
+                      </div>
+                    </TabsContent>
+
+                    {/* Row Data */}
+                    <TabsContent value="rows" className="outline-none mt-0">
+                      <RowPreview result={result} />
+                    </TabsContent>
+                  </Tabs>
+
+                  {/* Demo mode info */}
+                  {result.source === "demo" && (
+                    <div className="flex items-start gap-3 p-3.5 rounded-xl bg-secondary/30 border border-border/40 text-xs text-muted-foreground">
+                      <Info className="w-4 h-4 shrink-0 mt-0.5 text-primary/60" />
+                      <div>
+                        <p className="font-medium text-foreground/70 mb-0.5">
+                          Running in demo mode
+                        </p>
+                        <p className="leading-relaxed">
+                          These are built-in demonstration policies that
+                          represent common Supabase RLS patterns.{" "}
+                          <Link href="/projects">
+                            <a className="text-primary hover:underline">
+                              Connect your Supabase project
+                            </a>
+                          </Link>{" "}
+                          to simulate your real policies.
+                        </p>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
       </div>
     </DashboardLayout>
   );
