@@ -1,0 +1,3 @@
+- [Vite-API proxy](vite-api-proxy.md) — dev proxy for /api/* → localhost:8080 must be in vite.config.ts; Replit handles it in prod via artifact paths
+- [Auth flow architecture](auth-flow.md) — apiFetch handles token refresh + session-expired event; AuthContext retries syncUser up to 3×; ProtectedRoute bypasses in demo mode
+- [Simulator URL params](simulator-url-params.md) — SimulatorPage reads ?table=&command=&role= from useSearch() on mount to pre-populate from Policies page

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from "react";
-import { Link } from "wouter";
+import { Link, useSearch } from "wouter";
 import { DashboardLayout } from "@/components/layout/DashboardLayout";
 import {
   FlaskConical,
@@ -36,6 +36,7 @@ import type {
 } from "@/lib/simulator/types";
 import { useAuth } from "@/contexts/AuthContext";
 import { useProject } from "@/contexts/ProjectContext";
+import { apiFetch } from "@/lib/apiClient";
 
 // ──────────────────────────────────────────────────────────
 // Role definitions
@@ -227,15 +228,28 @@ const DEFAULT_TABLE = "documents";
 const DEFAULT_ACTION: SqlCommand = "SELECT";
 
 export default function SimulatorPage() {
+  // ── URL pre-population (from "Test in Simulator" links) ──
+  const search = useSearch();
+
   // ── Auth + Project context ───────────────────────────────
   const { accessToken } = useAuth();
   const { activeProjectId } = useProject();
 
-  // ── Config state ────────────────────────────────────────
-  const [role, setRole] = useState("authenticated");
+  // ── Config state (initialised from URL params if present) ─
+  const VALID_COMMANDS: SqlCommand[] = ["SELECT", "INSERT", "UPDATE", "DELETE", "ALL"];
+  const [role, setRole] = useState(() => {
+    const r = new URLSearchParams(search).get("role");
+    return r ?? "authenticated";
+  });
   const [userId, setUserId] = useState(SAMPLE_UIDS[0]);
-  const [table, setTable] = useState(DEFAULT_TABLE);
-  const [action, setAction] = useState<SqlCommand>(DEFAULT_ACTION);
+  const [table, setTable] = useState(() => {
+    const t = new URLSearchParams(search).get("table");
+    return t ?? DEFAULT_TABLE;
+  });
+  const [action, setAction] = useState<SqlCommand>(() => {
+    const c = new URLSearchParams(search).get("command");
+    return c && (VALID_COMMANDS as string[]).includes(c) ? (c as SqlCommand) : DEFAULT_ACTION;
+  });
   const [payloadText, setPayloadText] = useState(
     JSON.stringify(DEMO_TABLES[0].samplePayload, null, 2),
   );
@@ -290,17 +304,13 @@ export default function SimulatorPage() {
 
   // ── Policy fetching ─────────────────────────────────────
   const fetchPoliciesFromApi = useCallback(
-    async (projectId: string, token: string) => {
+    async (projectId: string) => {
       setLoadingPolicies(true);
       setPolicyError(null);
       try {
         const [policiesRes, tablesRes] = await Promise.all([
-          fetch(`/api/projects/${projectId}/policies`, {
-            headers: { Authorization: `Bearer ${token}` },
-          }),
-          fetch(`/api/projects/${projectId}/tables`, {
-            headers: { Authorization: `Bearer ${token}` },
-          }),
+          apiFetch(`/api/projects/${projectId}/policies`),
+          apiFetch(`/api/projects/${projectId}/tables`),
         ]);
 
         if (!policiesRes.ok) throw new Error(`HTTP ${policiesRes.status}`);
@@ -376,7 +386,7 @@ export default function SimulatorPage() {
   // ── Auto-fetch when active project changes ───────────────
   useEffect(() => {
     if (activeProjectId && accessToken) {
-      fetchPoliciesFromApi(activeProjectId, accessToken);
+      fetchPoliciesFromApi(activeProjectId);
     } else {
       // Revert to demo when no project is connected
       setPolicies(DEMO_POLICIES);

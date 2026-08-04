@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Link } from 'wouter';
+import { Link, useLocation } from 'wouter';
 import { DashboardLayout } from '../components/layout/DashboardLayout';
 import {
   Search,
@@ -9,6 +9,7 @@ import {
   AlertTriangle,
   Info,
   Database,
+  FlaskConical,
 } from 'lucide-react';
 import { PolicyTypeBadge } from '../components/policies/PolicyTypeBadge';
 import { CommandBadge } from '../components/policies/CommandBadge';
@@ -66,6 +67,7 @@ const DEMO_MAPPED: Policy[] = DEMO_POLICIES.map((p) => ({
 export default function PoliciesPage() {
   const { user } = useAuth();
   const { activeProjectId } = useProject();
+  const [, setLocation] = useLocation();
 
   const [policies, setPolicies] = useState<Policy[]>(DEMO_MAPPED);
   const [loading, setLoading] = useState(false);
@@ -304,13 +306,14 @@ export default function PoliciesPage() {
                 <TableHead className="font-medium">Command</TableHead>
                 <TableHead className="font-medium">Type</TableHead>
                 <TableHead className="font-medium">Expression</TableHead>
+                <TableHead className="w-20 font-medium">Test</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {loading ? (
                 Array.from({ length: 6 }).map((_, i) => (
                   <TableRow key={i} className="border-border/50">
-                    {[1, 2, 3, 4, 5, 6].map((j) => (
+                    {[1, 2, 3, 4, 5, 6, 7].map((j) => (
                       <TableCell key={j}>
                         <div className="h-4 bg-secondary/60 rounded animate-pulse" style={{ width: `${50 + (j * 17) % 40}%` }} />
                       </TableCell>
@@ -319,13 +322,14 @@ export default function PoliciesPage() {
                 ))
               ) : filteredPolicies.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={6} className="text-center py-12 text-muted-foreground">
+                  <TableCell colSpan={7} className="text-center py-12 text-muted-foreground">
                     No policies found matching your filters.
                   </TableCell>
                 </TableRow>
               ) : (
                 filteredPolicies.map((policy) => {
                   const expr = expressionText(policy);
+                  const simulatorUrl = `/simulator?table=${encodeURIComponent(policy.table)}&command=${encodeURIComponent(policy.command)}&role=${encodeURIComponent(policy.role)}`;
                   return (
                     <TableRow key={policy.id} className="border-border/50 transition-colors">
                       <TableCell className="font-medium font-mono text-xs">
@@ -379,6 +383,17 @@ export default function PoliciesPage() {
                         ) : (
                           <span className="text-xs text-muted-foreground/50 font-mono">—</span>
                         )}
+                      </TableCell>
+                      <TableCell>
+                        <button
+                          onClick={() => setLocation(simulatorUrl)}
+                          className="flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md bg-primary/10 text-primary border border-primary/20 hover:bg-primary/20 transition-colors whitespace-nowrap"
+                          data-testid={`btn-test-policy-${policy.id}`}
+                          title={`Test ${policy.name} in Simulator`}
+                        >
+                          <FlaskConical className="w-3 h-3" />
+                          Test
+                        </button>
                       </TableCell>
                     </TableRow>
                   );
