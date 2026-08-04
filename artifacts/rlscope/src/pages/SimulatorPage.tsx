@@ -19,12 +19,14 @@ import {
   User,
   Zap,
   Globe,
+  Lightbulb,
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { PolicyChain } from "@/components/simulator/PolicyChain";
 import { SqlTrace } from "@/components/simulator/SqlTrace";
 import { RowPreview } from "@/components/simulator/RowPreview";
+import { ExplainPane } from "@/components/simulator/ExplainPane";
 import { DEMO_TABLES, DEMO_POLICIES, getDemoPoliciesForTable } from "@/lib/simulator/demoData";
 import { runSimulation } from "@/lib/simulator/engine";
 import type {
@@ -471,7 +473,7 @@ export default function SimulatorPage() {
       });
 
       setResult(sim);
-      setActiveTab("chain");
+      setActiveTab("explain");
 
       // Add to history
       const label = `${role.slice(0, 4)}·${table.slice(0, 6)}·${action}`;
@@ -1125,6 +1127,14 @@ export default function SimulatorPage() {
                   >
                     <TabsList className="bg-card border border-border mb-4">
                       <TabsTrigger
+                        value="explain"
+                        className="flex items-center gap-1.5 text-xs"
+                        data-testid="tab-sim-explain"
+                      >
+                        <Lightbulb className="w-3.5 h-3.5" />
+                        Explain
+                      </TabsTrigger>
+                      <TabsTrigger
                         value="chain"
                         className="flex items-center gap-1.5 text-xs"
                         data-testid="tab-sim-chain"
@@ -1149,6 +1159,11 @@ export default function SimulatorPage() {
                         Row Data
                       </TabsTrigger>
                     </TabsList>
+
+                    {/* Explain Mode */}
+                    <TabsContent value="explain" className="outline-none mt-0">
+                      <ExplainPane result={result} />
+                    </TabsContent>
 
                     {/* Policy Chain */}
                     <TabsContent value="chain" className="outline-none mt-0">
