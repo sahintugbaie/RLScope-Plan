@@ -15,6 +15,7 @@ import PoliciesPage from "./pages/PoliciesPage";
 import SimulatorPage from "./pages/SimulatorPage";
 import ConnectProjectPage from "./pages/ConnectProjectPage";
 import RiskScannerPage from "./pages/RiskScannerPage";
+import ResetPasswordPage from "./pages/ResetPasswordPage";
 
 const queryClient = new QueryClient();
 
@@ -38,6 +39,7 @@ function Router() {
       <Route path="/scanner">
         <ProtectedRoute><RiskScannerPage /></ProtectedRoute>
       </Route>
+      <Route path="/reset-password" component={ResetPasswordPage} />
       <Route component={NotFound} />
     </Switch>
   );

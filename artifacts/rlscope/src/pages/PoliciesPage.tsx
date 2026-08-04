@@ -109,6 +109,7 @@ export default function PoliciesPage() {
 
     setLoading(true);
     setError(null);
+    setSyncError(null);
 
     try {
       const [policiesRes, projectRes] = await Promise.all([

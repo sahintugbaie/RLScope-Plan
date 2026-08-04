@@ -52,6 +52,7 @@ export default function ConnectProjectPage() {
 
   const [projects, setProjects] = useState<ConnectedProject[]>([]);
   const [loadingProjects, setLoadingProjects] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [syncStates, setSyncStates] = useState<Record<string, SyncState>>({});
 
@@ -68,14 +69,16 @@ export default function ConnectProjectPage() {
 
   async function loadProjects() {
     setLoadingProjects(true);
+    setLoadError(null);
     try {
       const res = await apiFetch("/api/projects");
-      if (res.ok) {
-        const data = await res.json();
-        setProjects(data);
-      }
-    } catch {
-      // silently fail — user sees empty list
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      setProjects(data);
+    } catch (err) {
+      setLoadError(
+        err instanceof Error ? err.message : "Could not load projects",
+      );
     } finally {
       setLoadingProjects(false);
     }
@@ -177,7 +180,14 @@ export default function ConnectProjectPage() {
   }
 
   // ── Delete a project ─────────────────────────────────────────────────────
-  async function handleDelete(id: string) {
+  async function handleDelete(id: string, name: string) {
+    if (
+      !window.confirm(
+        `Remove "${name}"? This deletes all synced policies for this project.`,
+      )
+    ) {
+      return;
+    }
     setDeletingId(id);
     try {
       const res = await apiFetch(`/api/projects/${id}`, { method: "DELETE" });
@@ -208,6 +218,20 @@ export default function ConnectProjectPage() {
             <div className="flex items-center gap-2 text-sm text-muted-foreground py-4">
               <Loader2 className="w-4 h-4 animate-spin" />
               Loading…
+            </div>
+          ) : loadError ? (
+            <div className="flex items-start gap-2.5 p-3.5 rounded-xl bg-destructive/10 border border-destructive/20">
+              <AlertTriangle className="w-4 h-4 text-destructive shrink-0 mt-0.5" />
+              <div className="flex-1 min-w-0">
+                <p className="text-sm text-destructive font-medium">Could not load projects</p>
+                <p className="text-xs text-destructive/70 mt-0.5">{loadError}</p>
+                <button
+                  onClick={loadProjects}
+                  className="mt-2 text-xs text-destructive hover:underline"
+                >
+                  Try again
+                </button>
+              </div>
             </div>
           ) : projects.length === 0 ? (
             <div className="text-center py-10 border border-dashed border-border/50 rounded-xl text-muted-foreground text-sm">
@@ -287,7 +311,7 @@ export default function ConnectProjectPage() {
                           Sync
                         </button>
                         <button
-                          onClick={() => handleDelete(project.id)}
+                          onClick={() => handleDelete(project.id, project.name)}
                           disabled={deletingId === project.id}
                           className="p-1.5 text-muted-foreground/60 hover:text-destructive rounded-md hover:bg-destructive/10 transition-colors"
                           data-testid={`btn-delete-project-${project.id}`}

@@ -6,7 +6,6 @@ import {
   ShieldCheck,
   FlaskConical,
   Database,
-  Settings,
   LogOut,
   ChevronRight,
   ScanSearch,
@@ -102,21 +101,18 @@ export function Sidebar() {
             </div>
           </div>
         )}
-        <div className="flex gap-1">
-          <Link href="/settings" className="flex-1 flex items-center gap-2 px-3 py-1.5 rounded-md text-xs text-muted-foreground hover:bg-secondary/50 hover:text-foreground transition-colors">
-            <Settings className="w-3.5 h-3.5" />
-            Settings
-          </Link>
-          {user && (
+        {user && (
+          <div className="flex gap-1">
             <button
               onClick={signOut}
-              className="flex items-center gap-2 px-3 py-1.5 rounded-md text-xs text-muted-foreground hover:bg-destructive/10 hover:text-destructive transition-colors"
+              className="flex-1 flex items-center gap-2 px-3 py-1.5 rounded-md text-xs text-muted-foreground hover:bg-destructive/10 hover:text-destructive transition-colors"
               data-testid="btn-sign-out"
             >
               <LogOut className="w-3.5 h-3.5" />
+              Sign out
             </button>
-          )}
-        </div>
+          </div>
+        )}
       </div>
     </aside>
   );
