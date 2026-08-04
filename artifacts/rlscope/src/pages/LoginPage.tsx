@@ -14,6 +14,7 @@ export default function LoginPage() {
   const [loading, setLoading] = useState(false);
   const [isSignUp, setIsSignUp] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [resetSent, setResetSent] = useState(false);
 
   const handleEmailAuth = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -44,6 +45,26 @@ export default function LoginPage() {
       }
     } catch (err: any) {
       setErrorMsg(err.message || 'An error occurred during authentication.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleForgotPassword = async () => {
+    if (!email) {
+      setErrorMsg('Enter your email address first, then click Forgot password.');
+      return;
+    }
+    setLoading(true);
+    setErrorMsg('');
+    try {
+      const { error } = await supabase.auth.resetPasswordForEmail(email, {
+        redirectTo: window.location.origin + '/reset-password',
+      });
+      if (error) throw error;
+      setResetSent(true);
+    } catch (err: any) {
+      setErrorMsg(err.message || 'Could not send reset email.');
     } finally {
       setLoading(false);
     }
@@ -93,11 +114,17 @@ export default function LoginPage() {
                 {errorMsg}
               </div>
             )}
+            {resetSent && (
+              <div className="p-3 bg-emerald-500/10 border border-emerald-500/20 rounded-md text-sm text-emerald-400">
+                Password reset email sent. Check your inbox.
+              </div>
+            )}
             <div className="space-y-2">
               <label className="text-sm font-medium text-foreground" htmlFor="email">Email</label>
               <input 
                 id="email"
-                type="email" 
+                type="email"
+                autoComplete="email"
                 value={email}
                 onChange={e => setEmail(e.target.value)}
                 placeholder="researcher@lab.io" 
@@ -110,12 +137,15 @@ export default function LoginPage() {
               <div className="flex items-center justify-between">
                 <label className="text-sm font-medium text-foreground" htmlFor="password">Password</label>
                 {!isSignUp && (
-                  <a href="#" className="text-xs text-primary hover:underline">Forgot password?</a>
+                  <button type="button" onClick={handleForgotPassword} className="text-xs text-primary hover:underline">
+                    Forgot password?
+                  </button>
                 )}
               </div>
               <input 
                 id="password"
-                type="password" 
+                type="password"
+                autoComplete={isSignUp ? "new-password" : "current-password"}
                 value={password}
                 onChange={e => setPassword(e.target.value)}
                 placeholder="••••••••" 

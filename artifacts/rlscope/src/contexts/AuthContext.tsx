@@ -41,11 +41,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => listener.subscription.unsubscribe();
   }, []);
 
-  async function syncUser(token: string) {
-    await fetch("/api/auth/sync", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${token}` },
-    }).catch(() => {}); // non-critical
+  async function syncUser(token: string, attempt = 1) {
+    try {
+      const res = await fetch("/api/auth/sync", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok && attempt < 3) {
+        // Retry up to 2 more times with brief back-off (500ms, 1s)
+        await new Promise((r) => setTimeout(r, attempt * 500));
+        return syncUser(token, attempt + 1);
+      }
+    } catch {
+      if (attempt < 3) {
+        await new Promise((r) => setTimeout(r, attempt * 500));
+        return syncUser(token, attempt + 1);
+      }
+      // After 3 attempts give up silently — auth still works, only local DB sync failed
+    }
   }
 
   async function signOut() {
