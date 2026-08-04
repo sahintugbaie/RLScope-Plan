@@ -23,6 +23,12 @@ import { eq, and } from "drizzle-orm";
 
 const router: IRouter = Router();
 
+const DECRYPTION_FAILED_RESPONSE = {
+  error:
+    "The stored credentials for this project could not be decrypted — the encryption key may have been rotated. Please re-connect this project to restore access.",
+  code: "PROJECT_CREDENTIALS_DECRYPTION_FAILED",
+} as const;
+
 /**
  * GET /api/projects/:id/tables
  */
@@ -37,8 +43,12 @@ router.get(
     }
 
     const keys = await resolveProjectKeys(params.data.id, req.user!.id);
-    if (!keys) {
+    if (keys.status === "not_found") {
       res.status(404).json({ error: "Project not found" });
+      return;
+    }
+    if (keys.status === "decryption_failed") {
+      res.status(409).json(DECRYPTION_FAILED_RESPONSE);
       return;
     }
 
@@ -63,8 +73,12 @@ router.get(
     }
 
     const keys = await resolveProjectKeys(params.data.id, req.user!.id);
-    if (!keys) {
+    if (keys.status === "not_found") {
       res.status(404).json({ error: "Project not found" });
+      return;
+    }
+    if (keys.status === "decryption_failed") {
+      res.status(409).json(DECRYPTION_FAILED_RESPONSE);
       return;
     }
 
@@ -89,8 +103,12 @@ router.get(
     }
 
     const keys = await resolveProjectKeys(params.data.id, req.user!.id);
-    if (!keys) {
+    if (keys.status === "not_found") {
       res.status(404).json({ error: "Project not found" });
+      return;
+    }
+    if (keys.status === "decryption_failed") {
+      res.status(409).json(DECRYPTION_FAILED_RESPONSE);
       return;
     }
 
@@ -121,8 +139,12 @@ router.post(
     }
 
     const keys = await resolveProjectKeys(params.data.id, req.user!.id);
-    if (!keys) {
+    if (keys.status === "not_found") {
       res.status(404).json({ error: "Project not found" });
+      return;
+    }
+    if (keys.status === "decryption_failed") {
+      res.status(409).json(DECRYPTION_FAILED_RESPONSE);
       return;
     }
 

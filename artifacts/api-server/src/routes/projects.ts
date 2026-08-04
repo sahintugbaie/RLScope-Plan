@@ -2,7 +2,8 @@ import { Router, type IRouter } from "express";
 import { eq, and } from "drizzle-orm";
 import { db, connectedProjectsTable } from "@workspace/db";
 import { requireAuth } from "../middlewares/auth";
-import { encrypt, decrypt } from "../lib/encryption";
+import { encrypt, decrypt, DecryptionError } from "../lib/encryption";
+import { logger } from "../lib/logger";
 import {
   CreateProjectBody,
   CreateProjectResponse,
@@ -150,17 +151,29 @@ router.delete("/projects/:id", requireAuth, async (req, res): Promise<void> => {
 });
 
 /**
+ * Discriminated result from resolveProjectKeys.
+ *
+ * - `not_found`        – no row for this projectId / userId pair
+ * - `decryption_failed` – row exists but stored ciphertext cannot be decrypted,
+ *                         most likely because ENCRYPTION_KEY was rotated after
+ *                         the credentials were stored
+ * - `ok`              – keys successfully decrypted
+ */
+export type ResolveProjectKeysResult =
+  | { status: "not_found" }
+  | { status: "decryption_failed" }
+  | { status: "ok"; supabaseUrl: string; anonKey: string; serviceRoleKey: string | null };
+
+/**
  * Internal helper: resolve a project and decrypt its keys.
  * Used by the inspector routes.
+ *
+ * Returns a discriminated union — callers must handle both error cases.
  */
 export async function resolveProjectKeys(
   projectId: string,
   userId: string,
-): Promise<{
-  supabaseUrl: string;
-  anonKey: string;
-  serviceRoleKey: string | null;
-} | null> {
+): Promise<ResolveProjectKeysResult> {
   const [project] = await db
     .select()
     .from(connectedProjectsTable)
@@ -171,15 +184,32 @@ export async function resolveProjectKeys(
       ),
     );
 
-  if (!project) return null;
+  if (!project) return { status: "not_found" };
 
-  return {
-    supabaseUrl: project.supabaseUrl,
-    anonKey: decrypt(project.anonKeyEncrypted),
-    serviceRoleKey: project.serviceRoleKeyEncrypted
+  try {
+    const anonKey = decrypt(project.anonKeyEncrypted);
+    const serviceRoleKey = project.serviceRoleKeyEncrypted
       ? decrypt(project.serviceRoleKeyEncrypted)
-      : null,
-  };
+      : null;
+
+    return { status: "ok", supabaseUrl: project.supabaseUrl, anonKey, serviceRoleKey };
+  } catch (err) {
+    if (err instanceof DecryptionError) {
+      logDecryptionFailure(projectId, err);
+      return { status: "decryption_failed" };
+    }
+    throw err;
+  }
+}
+
+/**
+ * Log a decryption failure without leaking key material.
+ */
+function logDecryptionFailure(projectId: string, err: DecryptionError): void {
+  logger.warn(
+    { projectId, errMsg: err.message },
+    "Decryption failed for project credentials — ENCRYPTION_KEY may have been rotated",
+  );
 }
 
 export default router;
