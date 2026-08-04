@@ -2,3 +2,5 @@
 - [Auth flow architecture](auth-flow.md) — apiFetch handles token refresh + session-expired event; AuthContext retries syncUser up to 3×; ProtectedRoute bypasses in demo mode
 - [Simulator URL params](simulator-url-params.md) — SimulatorPage reads ?table=&command=&role= from useSearch() on mount to pre-populate from Policies page
 - [Policy sync architecture](policy-sync.md) — policies stored in DB via policySync service; GET /policies reads DB; POST /import fetches live + replaces; circular-import risk: always import syncPoliciesToDb from services/policySync, not from routes
+- [api-zod composite TypeScript](api-zod-rebuild.md) — api-zod uses composite TS with emitDeclarationOnly; rebuild required after schema changes
+- [Simulation architecture](simulation-arch.md) — simulation runs client-side via engine.ts, not via backend API; backend /simulate uses stored DB policies + jwtClaims

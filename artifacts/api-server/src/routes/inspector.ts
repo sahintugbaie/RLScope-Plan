@@ -230,12 +230,32 @@ router.post(
 
     const effectiveKey = keys.serviceRoleKey ?? keys.anonKey;
 
+    // Load stored policies from the app DB — avoids a live Supabase call
+    // on every simulation and ensures consistency with the Policies page.
+    const storedPolicies = await db
+      .select()
+      .from(policiesTable)
+      .where(eq(policiesTable.projectId, params.data.id));
+
+    const policies = storedPolicies.map((r) => ({
+      schema: r.schema,
+      tableName: r.tableName,
+      policyName: r.policyName,
+      policyType: r.policyType as "PERMISSIVE" | "RESTRICTIVE",
+      command: r.command as "ALL" | "SELECT" | "INSERT" | "UPDATE" | "DELETE",
+      role: r.role,
+      expression: r.expression ?? null,
+      checkExpression: r.checkExpression ?? null,
+    }));
+
     const result = await simulatePolicy(keys.supabaseUrl, effectiveKey, {
       role: body.data.role,
       userId: body.data.userId,
       tableName: body.data.tableName,
       action: body.data.action,
       payload: body.data.payload as Record<string, unknown>,
+      jwtClaims: (body.data.jwtClaims ?? {}) as Record<string, unknown>,
+      policies: policies.length > 0 ? policies : undefined,
     });
 
     res.json(SimulatePolicyResponse.parse(result));

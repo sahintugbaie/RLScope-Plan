@@ -178,7 +178,9 @@ export const SimulatePolicyBody = zod.object({
   "userId": zod.string(),
   "tableName": zod.string(),
   "action": zod.enum(['SELECT', 'INSERT', 'UPDATE', 'DELETE']),
-  "payload": zod.record(zod.string(), zod.unknown())
+  "payload": zod.record(zod.string(), zod.unknown()),
+  /** Optional JWT claims injected into auth.jwt() / auth.role() expressions */
+  "jwtClaims": zod.record(zod.string(), zod.unknown()).optional()
 })
 
 export const SimulatePolicyResponse = zod.object({
@@ -197,6 +199,9 @@ export const SimulatePolicyResponse = zod.object({
   "policyName": zod.string(),
   "policyType": zod.string(),
   "expression": zod.string().nullish(),
+  "checkExpression": zod.string().nullish(),
+  "usingResult": zod.enum(['PASS', 'FAIL', 'SKIP', 'INDET']).optional(),
+  "checkResult": zod.enum(['PASS', 'FAIL', 'SKIP', 'INDET']).optional(),
   "result": zod.enum(['PASS', 'FAIL', 'SKIP'])
 })),
   "visibleRows": zod.array(zod.record(zod.string(), zod.unknown())).nullish()

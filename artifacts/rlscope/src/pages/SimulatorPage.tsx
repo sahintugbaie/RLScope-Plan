@@ -236,7 +236,7 @@ export default function SimulatorPage() {
   const { activeProjectId } = useProject();
 
   // ── Config state (initialised from URL params if present) ─
-  const VALID_COMMANDS: SqlCommand[] = ["SELECT", "INSERT", "UPDATE", "DELETE", "ALL"];
+  const VALID_COMMANDS: SqlCommand[] = ["SELECT", "INSERT", "UPDATE", "DELETE"];
   const [role, setRole] = useState(() => {
     const r = new URLSearchParams(search).get("role");
     return r ?? "authenticated";
@@ -256,6 +256,35 @@ export default function SimulatorPage() {
   const [payloadError, setPayloadError] = useState<string | null>(null);
   const [showJwtClaims, setShowJwtClaims] = useState(false);
   const [jwtClaimsText, setJwtClaimsText] = useState("{}");
+  const [jwtMode, setJwtMode] = useState<"form" | "raw">("form");
+  // Form-mode fields (kept in sync with jwtClaimsText)
+  const [jwtEmail, setJwtEmail] = useState("");
+  const [jwtAppRole, setJwtAppRole] = useState("");
+  const [jwtCustomClaims, setJwtCustomClaims] = useState<{ key: string; value: string }[]>([]);
+
+  /** Rebuild jwtClaimsText from form fields. */
+  const syncFormToJson = (
+    email: string,
+    appRole: string,
+    custom: { key: string; value: string }[],
+  ) => {
+    const obj: Record<string, unknown> = {};
+    if (email) obj["email"] = email;
+    if (appRole) {
+      obj["app_metadata"] = { role: appRole };
+    }
+    for (const { key, value } of custom) {
+      if (key) {
+        // Try to parse as JSON value, fall back to string
+        try {
+          obj[key] = JSON.parse(value);
+        } catch {
+          obj[key] = value;
+        }
+      }
+    }
+    setJwtClaimsText(JSON.stringify(obj, null, 2));
+  };
 
   // ── Policy data ─────────────────────────────────────────
   const [policies, setPolicies] = useState<RlsPolicy[]>(DEMO_POLICIES);
@@ -776,7 +805,7 @@ export default function SimulatorPage() {
               )}
             </div>
 
-            {/* ── Section: JWT Claims (advanced) ─────────── */}
+            {/* ── Section: JWT Claims ────────────────────── */}
             <div className="space-y-2">
               <button
                 onClick={() => setShowJwtClaims((v) => !v)}
@@ -788,7 +817,13 @@ export default function SimulatorPage() {
                 ) : (
                   <ChevronDown className="w-3.5 h-3.5" />
                 )}
-                Advanced: JWT claims (auth.jwt())
+                JWT Claims
+                <span className="text-muted-foreground/50 font-normal">
+                  — auth.jwt() / auth.role()
+                </span>
+                {jwtClaimsText !== "{}" && jwtClaimsText !== "" && (
+                  <span className="ml-1 w-1.5 h-1.5 rounded-full bg-primary shrink-0" />
+                )}
               </button>
               <AnimatePresence>
                 {showJwtClaims && (
@@ -798,17 +833,190 @@ export default function SimulatorPage() {
                     exit={{ height: 0, opacity: 0 }}
                     className="overflow-hidden"
                   >
-                    <textarea
-                      value={jwtClaimsText}
-                      onChange={(e) => setJwtClaimsText(e.target.value)}
-                      className="w-full h-24 bg-background border border-border rounded-md p-3 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary resize-none"
-                      data-testid="textarea-sim-jwt-claims"
-                      spellCheck={false}
-                    />
-                    <p className="text-[10px] text-muted-foreground/60 mt-1">
-                      Extra JWT claims injected into auth.jwt()-&gt;&gt;'key'
-                      expressions
-                    </p>
+                    <div className="space-y-3 pt-1">
+                      {/* Presets */}
+                      <div className="space-y-1.5">
+                        <p className="text-[10px] text-muted-foreground/60 uppercase tracking-wider font-semibold">
+                          Quick Presets
+                        </p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {[
+                            { label: "Standard User", claims: {} },
+                            {
+                              label: "Admin",
+                              claims: { app_metadata: { role: "admin" } },
+                            },
+                            {
+                              label: "Org Member",
+                              claims: {
+                                app_metadata: { org_id: "org_123", role: "member" },
+                              },
+                            },
+                          ].map(({ label, claims }) => {
+                            const json = JSON.stringify(claims, null, 2);
+                            const isActive = jwtClaimsText === json ||
+                              (label === "Standard User" && (jwtClaimsText === "{}" || jwtClaimsText === ""));
+                            return (
+                              <button
+                                key={label}
+                                onClick={() => {
+                                  setJwtClaimsText(json);
+                                  setJwtMode("raw");
+                                }}
+                                className={`text-[10px] px-2.5 py-1 rounded-md border font-medium transition-colors ${
+                                  isActive
+                                    ? "border-primary/30 bg-primary/10 text-primary"
+                                    : "border-border/50 text-muted-foreground hover:text-foreground hover:border-border"
+                                }`}
+                              >
+                                {label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Mode toggle */}
+                      <div className="flex items-center gap-1 p-0.5 bg-background border border-border rounded-lg w-fit">
+                        {(["form", "raw"] as const).map((m) => (
+                          <button
+                            key={m}
+                            onClick={() => setJwtMode(m)}
+                            className={`text-[10px] px-2.5 py-1 rounded-md transition-colors font-medium capitalize ${
+                              jwtMode === m
+                                ? "bg-secondary text-foreground"
+                                : "text-muted-foreground hover:text-foreground"
+                            }`}
+                          >
+                            {m === "form" ? "Fields" : "Raw JSON"}
+                          </button>
+                        ))}
+                      </div>
+
+                      {/* Form mode */}
+                      {jwtMode === "form" && (
+                        <div className="space-y-2.5">
+                          {/* email */}
+                          <div className="space-y-1">
+                            <label className="text-[10px] text-muted-foreground/70 font-mono">
+                              email
+                            </label>
+                            <input
+                              type="text"
+                              value={jwtEmail}
+                              placeholder="alice@example.com"
+                              onChange={(e) => {
+                                setJwtEmail(e.target.value);
+                                syncFormToJson(e.target.value, jwtAppRole, jwtCustomClaims);
+                              }}
+                              className="w-full bg-background border border-border rounded-md px-3 py-1.5 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+                            />
+                          </div>
+
+                          {/* app_metadata.role */}
+                          <div className="space-y-1">
+                            <label className="text-[10px] text-muted-foreground/70 font-mono">
+                              app_metadata.role
+                            </label>
+                            <input
+                              type="text"
+                              value={jwtAppRole}
+                              placeholder="admin, member, viewer…"
+                              onChange={(e) => {
+                                setJwtAppRole(e.target.value);
+                                syncFormToJson(jwtEmail, e.target.value, jwtCustomClaims);
+                              }}
+                              className="w-full bg-background border border-border rounded-md px-3 py-1.5 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+                            />
+                            <p className="text-[10px] text-muted-foreground/50">
+                              Resolves{" "}
+                              <code className="font-mono">
+                                (auth.jwt()-&gt;'app_metadata')&gt;&gt;'role'
+                              </code>
+                            </p>
+                          </div>
+
+                          {/* Custom key-value pairs */}
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between">
+                              <label className="text-[10px] text-muted-foreground/70 uppercase tracking-wider font-semibold">
+                                Custom Claims
+                              </label>
+                              <button
+                                onClick={() => {
+                                  const next = [...jwtCustomClaims, { key: "", value: "" }];
+                                  setJwtCustomClaims(next);
+                                  syncFormToJson(jwtEmail, jwtAppRole, next);
+                                }}
+                                className="text-[10px] text-primary hover:underline flex items-center gap-0.5"
+                              >
+                                <Plus className="w-3 h-3" /> Add
+                              </button>
+                            </div>
+                            {jwtCustomClaims.map((claim, idx) => (
+                              <div key={idx} className="flex gap-1.5">
+                                <input
+                                  type="text"
+                                  value={claim.key}
+                                  placeholder="key"
+                                  onChange={(e) => {
+                                    const next = jwtCustomClaims.map((c, i) =>
+                                      i === idx ? { ...c, key: e.target.value } : c,
+                                    );
+                                    setJwtCustomClaims(next);
+                                    syncFormToJson(jwtEmail, jwtAppRole, next);
+                                  }}
+                                  className="flex-1 min-w-0 bg-background border border-border rounded-md px-2 py-1.5 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+                                />
+                                <input
+                                  type="text"
+                                  value={claim.value}
+                                  placeholder="value"
+                                  onChange={(e) => {
+                                    const next = jwtCustomClaims.map((c, i) =>
+                                      i === idx ? { ...c, value: e.target.value } : c,
+                                    );
+                                    setJwtCustomClaims(next);
+                                    syncFormToJson(jwtEmail, jwtAppRole, next);
+                                  }}
+                                  className="flex-1 min-w-0 bg-background border border-border rounded-md px-2 py-1.5 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+                                />
+                                <button
+                                  onClick={() => {
+                                    const next = jwtCustomClaims.filter(
+                                      (_, i) => i !== idx,
+                                    );
+                                    setJwtCustomClaims(next);
+                                    syncFormToJson(jwtEmail, jwtAppRole, next);
+                                  }}
+                                  className="p-1.5 text-muted-foreground hover:text-red-400 transition-colors shrink-0"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Raw JSON mode */}
+                      {jwtMode === "raw" && (
+                        <div className="space-y-1">
+                          <textarea
+                            value={jwtClaimsText}
+                            onChange={(e) => setJwtClaimsText(e.target.value)}
+                            className="w-full h-28 bg-background border border-border rounded-md p-3 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary resize-none"
+                            data-testid="textarea-sim-jwt-claims"
+                            spellCheck={false}
+                          />
+                          <p className="text-[10px] text-muted-foreground/60">
+                            Injected into{" "}
+                            <code className="font-mono">auth.jwt()</code> and{" "}
+                            <code className="font-mono">auth.role()</code> expressions
+                          </p>
+                        </div>
+                      )}
+                    </div>
                   </motion.div>
                 )}
               </AnimatePresence>

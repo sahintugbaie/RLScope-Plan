@@ -27,7 +27,12 @@ export interface EvalContext {
   jwtClaims: Record<string, unknown>;
 }
 
-/** Result of evaluating a single condition within an expression. */
+/**
+ * Result of evaluating a single atomic condition within an expression.
+ * When the condition is itself a compound sub-expression (e.g. "(A OR B)"
+ * inside a parent AND), `nestedExpr` holds the full recursive result so
+ * the UI can render the inner clauses.
+ */
 export interface ConditionResult {
   raw: string; // The original clause text
   lhs: string; // Left-hand side description
@@ -37,6 +42,8 @@ export interface ConditionResult {
   rhsValue: string | null; // Resolved RHS value
   result: boolean | null; // null = indeterminate
   explanation: string;
+  /** Set when this condition is itself a compound sub-expression. */
+  nestedExpr?: ExpressionEvalResult;
 }
 
 /** Result of evaluating a full expression (possibly compound). */

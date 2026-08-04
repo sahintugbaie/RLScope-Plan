@@ -44,6 +44,9 @@ export interface MatchedPolicy {
   policyName: string;
   policyType: string;
   expression: string | null;
+  checkExpression: string | null;
+  usingResult: "PASS" | "FAIL" | "SKIP" | "INDET";
+  checkResult: "PASS" | "FAIL" | "SKIP" | "INDET";
   result: "PASS" | "FAIL" | "SKIP";
 }
 
@@ -92,7 +95,6 @@ async function fetchTablesViaRest(
   supabaseUrl: string,
   serviceRoleKey: string,
 ): Promise<TableInfo[]> {
-  // Use Supabase Management API or pg_catalog via direct query
   const response = await fetch(
     `${supabaseUrl}/rest/v1/rpc/get_rlscope_tables`,
     {
@@ -107,7 +109,6 @@ async function fetchTablesViaRest(
   );
 
   if (!response.ok) {
-    // Return empty array — the RPC function may not be installed yet
     return [];
   }
 
@@ -133,7 +134,6 @@ export async function fetchPolicies(
   });
 
   if (!response.ok) {
-    // Try the pg meta endpoint as fallback
     return fetchPoliciesViaMeta(supabaseUrl, serviceRoleKey);
   }
 
@@ -145,7 +145,6 @@ async function fetchPoliciesViaMeta(
   supabaseUrl: string,
   serviceRoleKey: string,
 ): Promise<RlsPolicy[]> {
-  // Supabase projects expose pg_policies via the pg meta API at /pg/policies
   const response = await fetch(`${supabaseUrl}/pg/policies`, {
     headers: {
       apikey: serviceRoleKey,
@@ -193,7 +192,6 @@ export async function fetchRoles(
   });
 
   if (!response.ok) {
-    // Fallback: return the standard Supabase roles
     return getDefaultSupabaseRoles();
   }
 
@@ -216,43 +214,320 @@ export async function fetchRoles(
 
 function getDefaultSupabaseRoles(): DbRole[] {
   return [
-    {
-      name: "anon",
-      isSuperuser: false,
-      canLogin: false,
-      inherits: true,
-      memberOf: [],
-    },
-    {
-      name: "authenticated",
-      isSuperuser: false,
-      canLogin: false,
-      inherits: true,
-      memberOf: [],
-    },
-    {
-      name: "service_role",
-      isSuperuser: false,
-      canLogin: false,
-      inherits: false,
-      memberOf: [],
-    },
-    {
-      name: "postgres",
-      isSuperuser: true,
-      canLogin: true,
-      inherits: true,
-      memberOf: [],
-    },
+    { name: "anon", isSuperuser: false, canLogin: false, inherits: true, memberOf: [] },
+    { name: "authenticated", isSuperuser: false, canLogin: false, inherits: true, memberOf: [] },
+    { name: "service_role", isSuperuser: false, canLogin: false, inherits: false, memberOf: [] },
+    { name: "postgres", isSuperuser: true, canLogin: true, inherits: true, memberOf: [] },
   ];
 }
 
+// ──────────────────────────────────────────────────────────
+// Expression evaluator (server-side, mirrors frontend engine)
+// ──────────────────────────────────────────────────────────
+
+interface EvalCtx {
+  userId: string;
+  role: string;
+  payload: Record<string, unknown>;
+  jwtClaims: Record<string, unknown>;
+}
+
+type TriBool = boolean | null; // null = indeterminate
+
+function strVal(v: unknown): string {
+  if (v === null || v === undefined) return "null";
+  if (typeof v === "boolean") return v ? "true" : "false";
+  return String(v);
+}
+
+function stripCast(s: string): string {
+  return s.replace(/::[a-zA-Z_][a-zA-Z0-9_]*(\[\])?$/, "").trim();
+}
+
+function stripOuterParens(s: string): string {
+  s = s.trim();
+  let depth = 0;
+  let balanced = true;
+  for (const ch of s.slice(1, -1)) {
+    if (ch === "(") depth++;
+    else if (ch === ")") depth--;
+    if (depth < 0) { balanced = false; break; }
+  }
+  if (s.startsWith("(") && s.endsWith(")") && balanced && depth === 0) {
+    return stripOuterParens(s.slice(1, -1).trim());
+  }
+  return s;
+}
+
+function splitTopLevel(expr: string, keyword: "AND" | "OR"): string[] {
+  const parts: string[] = [];
+  let depth = 0, inStr = false, strCh = "", start = 0;
+  const up = expr.toUpperCase();
+  const kwLen = keyword.length;
+
+  for (let i = 0; i < expr.length; i++) {
+    const ch = expr[i];
+    if (!inStr && (ch === "'" || ch === '"')) { inStr = true; strCh = ch; }
+    else if (inStr && ch === strCh) { inStr = false; }
+    if (!inStr) {
+      if (ch === "(") depth++;
+      else if (ch === ")") depth--;
+      else if (
+        depth === 0 &&
+        up.slice(i, i + kwLen) === keyword &&
+        (i === 0 || /\W/.test(expr[i - 1])) &&
+        (i + kwLen >= expr.length || /\W/.test(expr[i + kwLen]))
+      ) {
+        parts.push(expr.slice(start, i).trim());
+        start = i + kwLen;
+        i += kwLen - 1;
+      }
+    }
+  }
+  if (start < expr.length) parts.push(expr.slice(start).trim());
+  return parts.length > 1 ? parts : [];
+}
+
+function resolveJwtPath(claims: Record<string, unknown>, keys: string[]): unknown {
+  let cur: unknown = claims;
+  for (const k of keys) {
+    if (!cur || typeof cur !== "object") return undefined;
+    cur = (cur as Record<string, unknown>)[k];
+  }
+  return cur;
+}
+
+function evalLeaf(rawInput: string, ctx: EvalCtx): { result: TriBool; detail: string } {
+  const expr = stripCast(rawInput.trim());
+  const up = expr.toUpperCase();
+
+  if (up === "TRUE") return { result: true, detail: "Always TRUE" };
+  if (up === "FALSE") return { result: false, detail: "Always FALSE" };
+
+  // NOT (expr)
+  const notM = /^NOT\s+(.+)$/i.exec(expr);
+  if (notM) {
+    const inner = evalExpr(stripOuterParens(notM[1]), ctx);
+    const r = inner.result === null ? null : !inner.result;
+    return { result: r, detail: `NOT (${inner.detail})` };
+  }
+
+  // auth.uid() IS NOT NULL
+  if (/^auth\.uid\(\)\s+IS\s+NOT\s+NULL$/i.test(expr)) {
+    const ok = ctx.userId !== "" && ctx.userId != null;
+    return { result: ok, detail: ok ? `user is authenticated (uid="${ctx.userId}")` : "user is anonymous" };
+  }
+  // auth.uid() IS NULL
+  if (/^auth\.uid\(\)\s+IS\s+NULL$/i.test(expr)) {
+    const ok = ctx.userId === "" || ctx.userId == null;
+    return { result: ok, detail: ok ? "user is anonymous" : `user is authenticated` };
+  }
+
+  // auth.uid() = col
+  const uidEqCol = /^auth\.uid\(\)\s*=\s*(\w+)$/i.exec(expr);
+  if (uidEqCol) {
+    const col = uidEqCol[1], rowVal = ctx.payload[col];
+    const match = rowVal === ctx.userId;
+    return { result: match, detail: match ? `auth.uid() = ${col} = "${ctx.userId}"` : `auth.uid() "${ctx.userId}" ≠ ${col} "${strVal(rowVal)}"` };
+  }
+  // col = auth.uid()
+  const colEqUid = /^(\w+)\s*=\s*auth\.uid\(\)$/i.exec(expr);
+  if (colEqUid) {
+    const col = colEqUid[1], rowVal = ctx.payload[col];
+    const match = rowVal === ctx.userId;
+    return { result: match, detail: match ? `${col} = auth.uid() = "${ctx.userId}"` : `${col} "${strVal(rowVal)}" ≠ auth.uid() "${ctx.userId}"` };
+  }
+  // auth.uid() != col
+  const uidNeqCol = /^auth\.uid\(\)\s*(?:!=|<>)\s*(\w+)$/i.exec(expr);
+  if (uidNeqCol) {
+    const col = uidNeqCol[1], rowVal = ctx.payload[col];
+    const r = rowVal !== ctx.userId;
+    return { result: r, detail: r ? `auth.uid() ≠ ${col}` : `auth.uid() = ${col} = "${ctx.userId}" (inequality FALSE)` };
+  }
+  // col != auth.uid()
+  const colNeqUid = /^(\w+)\s*(?:!=|<>)\s*auth\.uid\(\)$/i.exec(expr);
+  if (colNeqUid) {
+    const col = colNeqUid[1], rowVal = ctx.payload[col];
+    const r = rowVal !== ctx.userId;
+    return { result: r, detail: r ? `${col} ≠ auth.uid()` : `${col} = auth.uid() (inequality FALSE)` };
+  }
+
+  // auth.role() = 'role'
+  const roleEq = /^auth\.role\(\)\s*=\s*'([^']+)'$/i.exec(expr);
+  if (roleEq) {
+    const exp = roleEq[1], match = ctx.role === exp;
+    return { result: match, detail: match ? `role is "${ctx.role}"` : `role "${ctx.role}" ≠ "${exp}"` };
+  }
+  // auth.role() != 'role'
+  const roleNeq = /^auth\.role\(\)\s*(?:!=|<>)\s*'([^']+)'$/i.exec(expr);
+  if (roleNeq) {
+    const exp = roleNeq[1], r = ctx.role !== exp;
+    return { result: r, detail: r ? `role "${ctx.role}" ≠ "${exp}"` : `role "${ctx.role}" = "${exp}" (inequality FALSE)` };
+  }
+
+  // (auth.jwt() -> 'key') ->> 'sub' = 'val'
+  const jwtNP = /^\(\s*auth\.jwt\(\)\s*->\s*'([^']+)'\s*\)\s*->>\s*'([^']+)'\s*=\s*'([^']+)'$/i.exec(expr);
+  if (jwtNP) {
+    const actual = resolveJwtPath(ctx.jwtClaims, [jwtNP[1], jwtNP[2]]);
+    const match = strVal(actual) === jwtNP[3];
+    return { result: actual === undefined ? null : match, detail: actual === undefined ? `JWT path missing` : match ? `JWT match` : `JWT mismatch` };
+  }
+  // auth.jwt() -> 'key' ->> 'sub' = 'val'
+  const jwtNN = /^auth\.jwt\(\)\s*->\s*'([^']+)'\s*->>\s*'([^']+)'\s*=\s*'([^']+)'$/i.exec(expr);
+  if (jwtNN) {
+    const actual = resolveJwtPath(ctx.jwtClaims, [jwtNN[1], jwtNN[2]]);
+    const match = strVal(actual) === jwtNN[3];
+    return { result: actual === undefined ? null : match, detail: actual === undefined ? `JWT path missing` : match ? `JWT match` : `JWT mismatch` };
+  }
+  // auth.jwt() ->> 'key' = 'val'
+  const jwtClaim = /^auth\.jwt\(\)\s*->>\s*'([^']+)'\s*=\s*'([^']+)'$/i.exec(expr);
+  if (jwtClaim) {
+    const actual = ctx.jwtClaims[jwtClaim[1]];
+    const match = strVal(actual) === jwtClaim[2];
+    return { result: actual === undefined ? null : match, detail: actual === undefined ? `JWT claim "${jwtClaim[1]}" missing` : match ? `JWT match` : `JWT mismatch: "${strVal(actual)}" ≠ "${jwtClaim[2]}"` };
+  }
+
+  // column IN ('a', 'b')
+  const colIn = /^(\w+)\s+IN\s*\(([^)]+)\)$/i.exec(expr);
+  if (colIn) {
+    const col = colIn[1], vals = colIn[2].match(/'([^']*)'/g)?.map(s => s.slice(1,-1)) ?? [];
+    const rowVal = ctx.payload[col];
+    const inc = vals.includes(strVal(rowVal));
+    return { result: rowVal === undefined ? null : inc, detail: inc ? `${col} is in list` : `${col} "${strVal(rowVal)}" not in list` };
+  }
+  // column NOT IN
+  const colNotIn = /^(\w+)\s+NOT\s+IN\s*\(([^)]+)\)$/i.exec(expr);
+  if (colNotIn) {
+    const col = colNotIn[1], vals = colNotIn[2].match(/'([^']*)'/g)?.map(s => s.slice(1,-1)) ?? [];
+    const rowVal = ctx.payload[col];
+    const exc = !vals.includes(strVal(rowVal));
+    return { result: rowVal === undefined ? null : exc, detail: exc ? `${col} not in list` : `${col} "${strVal(rowVal)}" IS in list (NOT IN is FALSE)` };
+  }
+
+  // column LIKE / ILIKE 'pat'
+  const colLike = /^(\w+)\s+(I?LIKE)\s+'([^']*)'$/i.exec(expr);
+  if (colLike) {
+    const col = colLike[1], op = colLike[2].toUpperCase(), pat = colLike[3];
+    const rowVal = ctx.payload[col];
+    if (rowVal === undefined || rowVal === null) return { result: false, detail: `${col} is NULL` };
+    const re = new RegExp("^" + pat.replace(/[.*+?^${}()|[\]\\]/g,"\\$&").replace(/%/g,".*").replace(/_/g,".") + "$", op === "ILIKE" ? "i" : "");
+    const match = re.test(String(rowVal));
+    return { result: match, detail: match ? `${col} matches '${pat}'` : `${col} "${strVal(rowVal)}" does not match '${pat}'` };
+  }
+
+  // col = 'str'
+  const colEqStr = /^(\w+)\s*=\s*'([^']*)'$/i.exec(expr);
+  if (colEqStr) {
+    const col = colEqStr[1], exp = colEqStr[2], rowVal = ctx.payload[col];
+    const match = strVal(rowVal) === exp;
+    return { result: match, detail: match ? `${col} = "${exp}"` : `${col} "${strVal(rowVal)}" ≠ "${exp}"` };
+  }
+  // col != 'str'
+  const colNeqStr = /^(\w+)\s*(?:!=|<>)\s*'([^']*)'$/i.exec(expr);
+  if (colNeqStr) {
+    const col = colNeqStr[1], exp = colNeqStr[2], rowVal = ctx.payload[col];
+    const r = strVal(rowVal) !== exp;
+    return { result: r, detail: r ? `${col} "${strVal(rowVal)}" ≠ "${exp}"` : `${col} = "${exp}" (inequality FALSE)` };
+  }
+  // col = true/false
+  const colEqBool = /^(\w+)\s*=\s*(true|false)$/i.exec(expr);
+  if (colEqBool) {
+    const col = colEqBool[1], exp = colEqBool[2].toLowerCase() === "true";
+    const rowVal = ctx.payload[col];
+    const actual = rowVal === true || rowVal === "true" || rowVal === 1;
+    return { result: actual === exp, detail: actual === exp ? `${col} is ${exp}` : `${col} is ${strVal(rowVal)} (expected ${exp})` };
+  }
+  // col IS TRUE/FALSE
+  const colIsBool = /^(\w+)\s+IS\s+(TRUE|FALSE)$/i.exec(expr);
+  if (colIsBool) {
+    const col = colIsBool[1], exp = colIsBool[2].toUpperCase() === "TRUE";
+    const rowVal = ctx.payload[col];
+    const actual = rowVal === true || rowVal === "true";
+    return { result: actual === exp, detail: actual === exp ? `${col} IS ${exp}` : `${col} is ${strVal(rowVal)}` };
+  }
+  // col IS NOT NULL
+  const colIsNotNull = /^(\w+)\s+IS\s+NOT\s+NULL$/i.exec(expr);
+  if (colIsNotNull) {
+    const col = colIsNotNull[1], rowVal = ctx.payload[col];
+    const nn = rowVal !== null && rowVal !== undefined;
+    return { result: nn, detail: nn ? `${col} is not NULL` : `${col} is NULL` };
+  }
+  // col IS NULL
+  const colIsNull = /^(\w+)\s+IS\s+NULL$/i.exec(expr);
+  if (colIsNull) {
+    const col = colIsNull[1], rowVal = ctx.payload[col];
+    const isNull = rowVal === null || rowVal === undefined;
+    return { result: isNull, detail: isNull ? `${col} is NULL` : `${col} is not NULL` };
+  }
+  // col = number
+  const colEqNum = /^(\w+)\s*=\s*(\d+(?:\.\d+)?)$/i.exec(expr);
+  if (colEqNum) {
+    const col = colEqNum[1], exp = Number(colEqNum[2]), rowVal = ctx.payload[col];
+    const match = Number(rowVal) === exp;
+    return { result: match, detail: match ? `${col} = ${exp}` : `${col} is ${strVal(rowVal)} (expected ${exp})` };
+  }
+  // col != number
+  const colNeqNum = /^(\w+)\s*(?:!=|<>)\s*(\d+(?:\.\d+)?)$/i.exec(expr);
+  if (colNeqNum) {
+    const col = colNeqNum[1], exp = Number(colNeqNum[2]), rowVal = ctx.payload[col];
+    const r = Number(rowVal) !== exp;
+    return { result: r, detail: r ? `${col} ≠ ${exp}` : `${col} = ${exp} (inequality FALSE)` };
+  }
+  // col > / < / >= / <= number
+  const colComp = /^(\w+)\s*(>=|<=|>|<)\s*(\d+(?:\.\d+)?)$/i.exec(expr);
+  if (colComp) {
+    const col = colComp[1], op = colComp[2], exp = Number(colComp[3]), rowVal = ctx.payload[col];
+    const num = Number(rowVal);
+    if (rowVal === undefined || rowVal === null || isNaN(num)) return { result: null, detail: `${col} is not numeric` };
+    let r: boolean;
+    if (op === ">") r = num > exp;
+    else if (op === "<") r = num < exp;
+    else if (op === ">=") r = num >= exp;
+    else r = num <= exp;
+    return { result: r, detail: `${col} ${num} ${op} ${exp}: ${r}` };
+  }
+
+  // EXISTS (subquery)
+  if (/^EXISTS\s*\(/i.test(expr)) {
+    return { result: null, detail: "EXISTS subquery — cannot evaluate without database access" };
+  }
+
+  return { result: null, detail: `Pattern not recognized: "${expr}"` };
+}
+
+function evalExpr(rawExpr: string, ctx: EvalCtx): { result: TriBool; detail: string } {
+  const expr = stripOuterParens(rawExpr.trim());
+
+  // OR
+  const orParts = splitTopLevel(expr, "OR");
+  if (orParts.length > 1) {
+    const results = orParts.map(p => evalExpr(stripOuterParens(p), ctx));
+    const anyTrue = results.some(r => r.result === true);
+    const allFalse = results.every(r => r.result === false);
+    const result = anyTrue ? true : allFalse ? false : null;
+    return { result, detail: results.map(r => r.detail).join(" OR ") };
+  }
+
+  // AND
+  const andParts = splitTopLevel(expr, "AND");
+  if (andParts.length > 1) {
+    const results = andParts.map(p => evalExpr(stripOuterParens(p), ctx));
+    const anyFalse = results.some(r => r.result === false);
+    const allTrue = results.every(r => r.result === true);
+    const result = anyFalse ? false : allTrue ? true : null;
+    return { result, detail: results.map(r => r.detail).join(" AND ") };
+  }
+
+  return evalLeaf(expr, ctx);
+}
+
 /**
- * Simulate an RLS policy evaluation against the connected project.
+ * Simulate an RLS policy evaluation.
  *
- * Security note: this uses SET LOCAL to impersonate the role within a
- * read-only transaction — it never mutates data.
- * The query is run server-side with the service role key so it can SET ROLE.
+ * Accepts pre-fetched `policies` from the DB when available, so the route
+ * avoids a live Supabase call on every simulation request.
+ *
+ * Falls back to a live fetch from Supabase when no policies are provided.
  */
 export async function simulatePolicy(
   supabaseUrl: string,
@@ -263,12 +538,16 @@ export async function simulatePolicy(
     tableName: string;
     action: "SELECT" | "INSERT" | "UPDATE" | "DELETE";
     payload: Record<string, unknown>;
+    jwtClaims?: Record<string, unknown>;
+    /** Pre-fetched policies from the app DB (avoids live Supabase call). */
+    policies?: RlsPolicy[];
   },
 ): Promise<SimulateResult> {
   const steps: SimulateStep[] = [];
   const matchedPolicies: MatchedPolicy[] = [];
+  const jwtClaims = input.jwtClaims ?? {};
 
-  // Step 1: Check if service_role bypasses RLS
+  // Step 1: service_role bypasses RLS
   if (input.role === "service_role") {
     steps.push({
       order: 1,
@@ -280,8 +559,7 @@ export async function simulatePolicy(
       order: 2,
       status: "pass",
       message: "RLS bypass: GRANTED",
-      detail:
-        "service_role has superuser-equivalent privileges and is exempt from all RLS policies.",
+      detail: "service_role has superuser-equivalent privileges and is exempt from all RLS policies.",
     });
     return {
       allowed: true,
@@ -295,114 +573,199 @@ export async function simulatePolicy(
     };
   }
 
-  // Step 2: Fetch applicable policies
   steps.push({
     order: 1,
     status: "info",
     message: `Role check: ${input.role}`,
-    detail: `Evaluating request as role "${input.role}" with auth.uid() = "${input.userId}"`,
+    detail: `Evaluating as role "${input.role}" with auth.uid() = "${input.userId}"`,
   });
 
-  let policies: RlsPolicy[] = [];
-  try {
-    policies = await fetchPolicies(supabaseUrl, serviceRoleKey);
-  } catch {
-    steps.push({
-      order: 2,
-      status: "skip",
-      message: "Policy lookup: could not fetch policies",
-      detail:
-        "Unable to retrieve policies from the connected project. Ensure the service role key is correct.",
-    });
-    return buildDeniedResult(input, steps, matchedPolicies, "Could not fetch policies from project.");
+  // Resolve policies — use pre-fetched or fall back to live
+  let policies: RlsPolicy[] = input.policies ?? [];
+  if (policies.length === 0 && !input.policies) {
+    try {
+      policies = await fetchPolicies(supabaseUrl, serviceRoleKey);
+    } catch {
+      steps.push({
+        order: 2,
+        status: "skip",
+        message: "Policy lookup: could not fetch policies",
+        detail: "Unable to retrieve policies from the connected project.",
+      });
+      return buildDeniedResult(input, steps, matchedPolicies, "Could not fetch policies from project.");
+    }
   }
 
-  // Filter to applicable policies for this table + action + role
-  const applicablePolicies = policies.filter((p) => {
+  // Filter applicable policies
+  const applicable = policies.filter((p) => {
     const tableMatch = p.tableName === input.tableName;
     const roleMatch = p.role === input.role || p.role === "public";
-    const cmdMatch =
-      p.command === "ALL" || p.command === input.action;
+    const cmdMatch = p.command === "ALL" || p.command === input.action;
     return tableMatch && roleMatch && cmdMatch;
   });
 
   steps.push({
     order: 2,
-    status: applicablePolicies.length > 0 ? "pass" : "fail",
-    message: `Policy lookup: found ${applicablePolicies.length} applicable polic${applicablePolicies.length === 1 ? "y" : "ies"}`,
+    status: applicable.length > 0 ? "pass" : "fail",
+    message: `Policy lookup: found ${applicable.length} applicable polic${applicable.length === 1 ? "y" : "ies"}`,
     detail: `Table: "${input.tableName}", Action: ${input.action}, Role: ${input.role}`,
   });
 
-  if (applicablePolicies.length === 0) {
+  if (applicable.length === 0) {
     steps.push({
       order: 3,
       status: "fail",
       message: "No matching policies — access DENIED",
-      detail:
-        "No PERMISSIVE policies matched for this role and action. Without a matching policy, access is denied by default.",
+      detail: "No PERMISSIVE policies matched. Without a matching policy, access is denied by default.",
     });
-    return buildDeniedResult(
-      input,
-      steps,
-      matchedPolicies,
-      `No policies found for table "${input.tableName}" matching role "${input.role}" and action ${input.action}.`,
-    );
+    return buildDeniedResult(input, steps, matchedPolicies,
+      `No policies found for "${input.tableName}" matching role "${input.role}" and action ${input.action}.`);
   }
 
-  // Evaluate each policy expression client-side (deterministic based on payload)
-  let hasPermissiveMatch = false;
+  const ctx: EvalCtx = {
+    userId: input.userId,
+    role: input.role,
+    payload: input.payload,
+    jwtClaims,
+  };
+
+  let hasPermissivePass = false;
   let hasRestrictiveBlock = false;
 
-  for (let i = 0; i < applicablePolicies.length; i++) {
-    const policy = applicablePolicies[i];
-    const expressionResult = evaluateExpression(
-      policy.expression,
-      input.userId,
-      input.payload,
-    );
+  for (let i = 0; i < applicable.length; i++) {
+    const policy = applicable[i];
+    const stepOrder = 3 + i;
 
-    const result: "PASS" | "FAIL" | "SKIP" =
-      expressionResult === null ? "SKIP" : expressionResult ? "PASS" : "FAIL";
+    // Evaluate USING expression
+    let usingEval: { result: TriBool; detail: string } = { result: null, detail: "N/A" };
+    let usingLabel: "PASS" | "FAIL" | "SKIP" | "INDET" = "SKIP";
+
+    const needsUsing = input.action !== "INSERT" || policy.expression;
+    if (needsUsing && (input.action === "SELECT" || input.action === "UPDATE" || input.action === "DELETE")) {
+      if (policy.expression) {
+        usingEval = evalExpr(policy.expression, ctx);
+        usingLabel = usingEval.result === true ? "PASS" : usingEval.result === false ? "FAIL" : "INDET";
+      } else {
+        usingEval = { result: true, detail: "No USING — unconditional" };
+        usingLabel = "PASS";
+      }
+    }
+
+    // Evaluate WITH CHECK expression
+    let checkEval: { result: TriBool; detail: string } = { result: null, detail: "N/A" };
+    let checkLabel: "PASS" | "FAIL" | "SKIP" | "INDET" = "SKIP";
+
+    if (input.action === "INSERT" || input.action === "UPDATE") {
+      if (policy.checkExpression) {
+        checkEval = evalExpr(policy.checkExpression, ctx);
+        checkLabel = checkEval.result === true ? "PASS" : checkEval.result === false ? "FAIL" : "INDET";
+      } else {
+        checkEval = { result: true, detail: "No WITH CHECK — unconditional" };
+        checkLabel = "PASS";
+      }
+    }
+
+    // Derive policy verdict
+    const usingFailed = usingLabel === "FAIL";
+    const checkFailed = checkLabel === "FAIL";
+    const anyIndet = usingLabel === "INDET" || checkLabel === "INDET";
+
+    let policyResult: "PASS" | "FAIL" | "SKIP";
+    if (usingFailed || checkFailed) {
+      policyResult = "FAIL";
+    } else if (anyIndet) {
+      policyResult = "SKIP"; // treat indeterminate as skip for decision purposes
+    } else {
+      policyResult = "PASS";
+    }
 
     matchedPolicies.push({
       policyName: policy.policyName,
       policyType: policy.policyType,
       expression: policy.expression,
-      result,
+      checkExpression: policy.checkExpression,
+      usingResult: usingLabel,
+      checkResult: checkLabel,
+      result: policyResult,
     });
 
-    const stepOrder = 3 + i;
+    const detail = [
+      policy.expression ? `USING: ${usingEval.detail}` : null,
+      policy.checkExpression ? `CHECK: ${checkEval.detail}` : null,
+    ].filter(Boolean).join(" | ");
+
     steps.push({
       order: stepOrder,
-      status: result === "PASS" ? "pass" : result === "FAIL" ? "fail" : "skip",
-      message: `Expression eval: ${policy.policyName} (${policy.policyType})`,
-      detail:
-        policy.expression
-          ? `${policy.expression} → ${result === "PASS" ? "TRUE" : result === "FAIL" ? "FALSE" : "INDETERMINATE"}`
-          : "No USING expression — policy applies unconditionally",
+      status: policyResult === "PASS" ? "pass" : policyResult === "FAIL" ? "fail" : "skip",
+      message: `${policy.policyName} (${policy.policyType}) → ${policyResult}`,
+      detail: detail || `No expressions — policy applies unconditionally`,
     });
 
-    if (result === "PASS" && policy.policyType === "PERMISSIVE") {
-      hasPermissiveMatch = true;
-    }
-    if (result === "PASS" && policy.policyType === "RESTRICTIVE") {
-      hasRestrictiveBlock = true;
-    }
+    if (policyResult === "PASS" && policy.policyType === "PERMISSIVE") hasPermissivePass = true;
+    if (policyResult === "FAIL" && policy.policyType === "RESTRICTIVE") hasRestrictiveBlock = true;
   }
 
-  const finalOrder = 3 + applicablePolicies.length;
-  const allowed = hasPermissiveMatch && !hasRestrictiveBlock;
+  const finalOrder = 3 + applicable.length;
+  const allowed = hasPermissivePass && !hasRestrictiveBlock;
 
   steps.push({
     order: finalOrder,
     status: allowed ? "pass" : "fail",
     message: `Final decision: access ${allowed ? "GRANTED" : "DENIED"}`,
     detail: allowed
-      ? `A PERMISSIVE policy matched and no RESTRICTIVE policy blocked the request.`
+      ? "A PERMISSIVE policy matched and no RESTRICTIVE policy blocked the request."
       : hasRestrictiveBlock
-        ? `A RESTRICTIVE policy blocked the request even though a PERMISSIVE policy matched.`
-        : `No PERMISSIVE policy matched — access is denied by default.`,
+        ? "A RESTRICTIVE policy blocked access even though a PERMISSIVE policy matched."
+        : "No PERMISSIVE policy matched — access is denied by default.",
   });
+
+  // Build effective SQL trace
+  const permPolicies = applicable.filter(p => p.policyType === "PERMISSIVE");
+  const restPolicies = applicable.filter(p => p.policyType === "RESTRICTIVE");
+  const sqlLines: string[] = [
+    `-- Session context`,
+    `SET LOCAL ROLE ${input.role};`,
+    `SET LOCAL "request.jwt.claims" = '${JSON.stringify({ sub: input.userId, role: input.role, ...jwtClaims })}';`,
+    ``,
+  ];
+
+  if (input.action === "SELECT") {
+    sqlLines.push(`SELECT * FROM ${input.tableName}`);
+    sqlLines.push(`WHERE`);
+    if (permPolicies.length > 0) {
+      sqlLines.push(`  -- PERMISSIVE: at least one must pass`);
+      sqlLines.push(`  (${permPolicies.map(p => p.expression ?? "true").join("\n   OR ")})`);
+    }
+    if (restPolicies.length > 0) {
+      sqlLines.push(`  -- RESTRICTIVE: all must pass`);
+      sqlLines.push(`  AND (${restPolicies.map(p => `(${p.expression ?? "true"})`).join(" AND ")})`);
+    }
+    sqlLines.push(`;`);
+  } else if (input.action === "INSERT") {
+    sqlLines.push(`INSERT INTO ${input.tableName} (...) VALUES (...)`);
+    sqlLines.push(`-- WITH CHECK: (${permPolicies.map(p => p.checkExpression ?? "true").join(" OR ")})`);
+    sqlLines.push(`;`);
+  } else if (input.action === "UPDATE") {
+    sqlLines.push(`UPDATE ${input.tableName} SET ...`);
+    sqlLines.push(`WHERE (${permPolicies.map(p => p.expression ?? "true").join(" OR ")})`);
+    if (permPolicies.some(p => p.checkExpression)) {
+      sqlLines.push(`-- WITH CHECK: (${permPolicies.map(p => p.checkExpression ?? "true").join(" OR ")})`);
+    }
+    sqlLines.push(`;`);
+  } else {
+    sqlLines.push(`DELETE FROM ${input.tableName}`);
+    sqlLines.push(`WHERE (${permPolicies.map(p => p.expression ?? "true").join(" OR ")})`);
+    sqlLines.push(`;`);
+  }
+
+  sqlLines.push(``, `-- Result: ${allowed ? "ALLOWED ✓" : "DENIED ✗"}`);
+  for (const mp of matchedPolicies) {
+    const v = mp.result === "PASS" ? "PASS ✓" : mp.result === "FAIL" ? "FAIL ✗" : "INDET";
+    const usingStr = mp.usingResult !== "SKIP" ? `USING=${mp.usingResult}` : "";
+    const checkStr = mp.checkResult !== "SKIP" ? `CHECK=${mp.checkResult}` : "";
+    const parts = [usingStr, checkStr].filter(Boolean).join(", ");
+    sqlLines.push(`-- [${v}] ${mp.policyName} (${mp.policyType})${parts ? `: ${parts}` : ""}`);
+  }
 
   return {
     allowed,
@@ -410,7 +773,7 @@ export async function simulatePolicy(
     tableName: input.tableName,
     action: input.action,
     explanation: allowed
-      ? `Access granted: a PERMISSIVE policy matched the request for role "${input.role}" on "${input.tableName}".`
+      ? `Access granted: a PERMISSIVE policy matched for role "${input.role}" on "${input.tableName}".`
       : `Access denied: no PERMISSIVE policy matched for role "${input.role}" on "${input.tableName}".`,
     steps,
     matchedPolicies,
@@ -418,60 +781,6 @@ export async function simulatePolicy(
       ? [input.payload]
       : null,
   };
-}
-
-/**
- * Naively evaluate a Postgres RLS expression using the provided context.
- * This is a best-effort client-side approximation — it handles common patterns
- * like auth.uid() = column_name but cannot evaluate arbitrary SQL.
- */
-function evaluateExpression(
-  expression: string | null,
-  userId: string,
-  payload: Record<string, unknown>,
-): boolean | null {
-  if (!expression) return true; // No USING clause = unconditionally allows
-
-  const expr = expression.trim();
-
-  // auth.uid() = column_name
-  const uidEqCol = /^auth\.uid\(\)\s*=\s*(\w+)$/.exec(expr);
-  if (uidEqCol) {
-    const col = uidEqCol[1];
-    return payload[col] === userId;
-  }
-
-  // column_name = auth.uid()
-  const colEqUid = /^(\w+)\s*=\s*auth\.uid\(\)$/.exec(expr);
-  if (colEqUid) {
-    const col = colEqUid[1];
-    return payload[col] === userId;
-  }
-
-  // auth.uid() IS NOT NULL
-  if (/^auth\.uid\(\)\s+IS\s+NOT\s+NULL$/i.test(expr)) {
-    return userId !== "" && userId !== null;
-  }
-
-  // is_public = true
-  if (/^is_public\s*=\s*true$/i.test(expr)) {
-    return payload["is_public"] === true;
-  }
-
-  // is_public = true OR owner_id = auth.uid()
-  if (/is_public\s*=\s*true\s*OR/i.test(expr)) {
-    const isPublic = payload["is_public"] === true;
-    const ownerMatch = payload["owner_id"] === userId || payload["user_id"] === userId;
-    return isPublic || ownerMatch;
-  }
-
-  // auth.role() = 'service_role'
-  if (/auth\.role\(\)\s*=\s*'service_role'/i.test(expr)) {
-    return false; // Already handled above
-  }
-
-  // Cannot evaluate — return indeterminate
-  return null;
 }
 
 function buildDeniedResult(
