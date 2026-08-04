@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useState } from "react";
 import { type Session, type User } from "@supabase/supabase-js";
 import { supabase } from "@/lib/supabase";
+import { toast } from "@/hooks/use-toast";
 
 interface AuthContextValue {
   user: User | null;
@@ -24,6 +25,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    // Load the persisted session on mount (handles tab-restore: when the
+    // user returns hours later, Supabase will silently refresh the token if
+    // a valid refresh token is available, then fire TOKEN_REFRESHED below).
     supabase.auth.getSession().then(({ data }) => {
       setSession(data.session);
       setUser(data.session?.user ?? null);
@@ -31,7 +35,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (data.session) syncUser(data.session.access_token);
     });
 
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
+    // onAuthStateChange fires for:
+    //   INITIAL_SESSION  – first load (mirrors getSession above)
+    //   SIGNED_IN        – login or token restored after tab-restore
+    //   TOKEN_REFRESHED  – silent JWT rotation (triggered by autoRefreshToken)
+    //   SIGNED_OUT       – explicit signOut or server-side revocation
+    const { data: listener } = supabase.auth.onAuthStateChange((event, session) => {
       setSession(session);
       setUser(session?.user ?? null);
       setLoading(false);
@@ -39,6 +48,27 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     });
 
     return () => listener.subscription.unsubscribe();
+  }, []);
+
+  // Listen for the `session-expired` event dispatched by apiFetch when a 401
+  // survives a token-refresh attempt. Sign out locally and redirect to /login.
+  useEffect(() => {
+    function handleSessionExpired() {
+      supabase.auth.signOut().catch(() => {});
+      toast({
+        title: "Session expired",
+        description: "Please sign in again to continue.",
+        variant: "destructive",
+      });
+      // AuthProvider lives outside WouterRouter, so use a full navigation.
+      // A brief delay lets the toast render before the DOM is replaced.
+      setTimeout(() => {
+        window.location.href = "/login";
+      }, 300);
+    }
+
+    window.addEventListener("session-expired", handleSessionExpired);
+    return () => window.removeEventListener("session-expired", handleSessionExpired);
   }, []);
 
   async function syncUser(token: string, attempt = 1) {

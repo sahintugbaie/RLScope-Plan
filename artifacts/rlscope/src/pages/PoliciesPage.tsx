@@ -34,7 +34,7 @@ import {
 } from '@/components/ui/tooltip';
 import { useAuth } from '@/contexts/AuthContext';
 import { useProject } from '@/contexts/ProjectContext';
-import { authHeaders } from '@/lib/apiClient';
+import { apiFetch } from '@/lib/apiClient';
 import { DEMO_POLICIES } from '@/lib/simulator/demoData';
 
 // ─── Types ────────────────────────────────────────────────
@@ -64,7 +64,7 @@ const DEMO_MAPPED: Policy[] = DEMO_POLICIES.map((p) => ({
 }));
 
 export default function PoliciesPage() {
-  const { accessToken } = useAuth();
+  const { user } = useAuth();
   const { activeProjectId } = useProject();
 
   const [policies, setPolicies] = useState<Policy[]>(DEMO_MAPPED);
@@ -80,7 +80,7 @@ export default function PoliciesPage() {
   const [filterType, setFilterType] = useState('ALL');
 
   const fetchPolicies = useCallback(async () => {
-    if (!activeProjectId || !accessToken) {
+    if (!activeProjectId || !user) {
       setPolicies(DEMO_MAPPED);
       setIsDemo(true);
       return;
@@ -90,9 +90,7 @@ export default function PoliciesPage() {
     setError(null);
 
     try {
-      const res = await fetch(`/api/projects/${activeProjectId}/policies`, {
-        headers: authHeaders(accessToken),
-      });
+      const res = await apiFetch(`/api/projects/${activeProjectId}/policies`);
 
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
 
@@ -134,7 +132,7 @@ export default function PoliciesPage() {
     } finally {
       setLoading(false);
     }
-  }, [activeProjectId, accessToken]);
+  }, [activeProjectId, user]);
 
   useEffect(() => {
     fetchPolicies();

@@ -18,7 +18,7 @@ import {
 import { motion } from 'framer-motion';
 import { useAuth } from '@/contexts/AuthContext';
 import { useProject } from '@/contexts/ProjectContext';
-import { authHeaders } from '@/lib/apiClient';
+import { apiFetch } from '@/lib/apiClient';
 import { DEMO_POLICIES, DEMO_TABLES } from '@/lib/simulator/demoData';
 
 // ─── API types ────────────────────────────────────────────
@@ -147,7 +147,7 @@ export default function DashboardPage() {
   const [isDemo, setIsDemo] = useState(false);
 
   const fetchData = useCallback(async () => {
-    if (!activeProjectId || !accessToken) {
+    if (!activeProjectId || !user) {
       setStats(buildDemoStats());
       setIsDemo(true);
       setProject(null);
@@ -159,11 +159,10 @@ export default function DashboardPage() {
     setIsDemo(false);
 
     try {
-      const headers = authHeaders(accessToken);
       const [projectRes, policiesRes, tablesRes] = await Promise.all([
-        fetch(`/api/projects/${activeProjectId}`, { headers }),
-        fetch(`/api/projects/${activeProjectId}/policies`, { headers }),
-        fetch(`/api/projects/${activeProjectId}/tables`, { headers }),
+        apiFetch(`/api/projects/${activeProjectId}`),
+        apiFetch(`/api/projects/${activeProjectId}/policies`),
+        apiFetch(`/api/projects/${activeProjectId}/tables`),
       ]);
 
       if (!projectRes.ok) throw new Error(`Failed to load project (${projectRes.status})`);
@@ -183,7 +182,7 @@ export default function DashboardPage() {
     } finally {
       setLoading(false);
     }
-  }, [activeProjectId, accessToken]);
+  }, [activeProjectId, user]);
 
   useEffect(() => {
     fetchData();

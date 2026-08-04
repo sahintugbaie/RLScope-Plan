@@ -12,11 +12,19 @@ if (!isConfigured) {
   );
 }
 
-// createClient requires non-empty strings — use placeholder values when not configured
-// so the module loads without throwing. Auth calls will gracefully fail at runtime.
+// autoRefreshToken and persistSession are Supabase defaults (true), but we
+// set them explicitly so the intent is visible: the client silently refreshes
+// the JWT before it expires, and the session survives page reloads via
+// localStorage. Both are required for the tab-restore flow in AuthContext.
 export const supabase: SupabaseClient = createClient(
   supabaseUrl || "https://placeholder.supabase.co",
   supabaseAnonKey || "placeholder-anon-key",
+  {
+    auth: {
+      autoRefreshToken: true,
+      persistSession: true,
+    },
+  }
 );
 
 export { isConfigured as supabaseConfigured };
