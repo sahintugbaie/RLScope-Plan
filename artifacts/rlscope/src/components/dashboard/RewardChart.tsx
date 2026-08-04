@@ -1,103 +1,109 @@
 import React from 'react';
 import {
-  LineChart,
-  Line,
+  BarChart,
+  Bar,
   XAxis,
   YAxis,
   CartesianGrid,
   Tooltip,
   ResponsiveContainer,
-  Legend
+  Legend,
+  Cell,
 } from 'recharts';
 
-const DUMMY_DATA = Array.from({ length: 50 }, (_, i) => {
-  const step = i * 20000;
-  // Generate learning curves
-  // ppo-run-1: learns steadily
-  const ppo1 = Math.min(100, (i / 40) * 100 + (Math.random() * 10 - 5));
-  // sac-run-2: learns faster, plateaus higher
-  const sac2 = Math.min(120, (Math.log(i + 1) / Math.log(50)) * 120 + (Math.random() * 8 - 4));
-  // td3-run-3: fails to learn well, drops
-  const td3 = i < 20 ? (i / 20) * 40 : 40 - ((i - 20) / 30) * 20 + (Math.random() * 15 - 7);
+export interface PolicyCommandChartData {
+  command: string;
+  permissive: number;
+  restrictive: number;
+}
 
-  return {
-    step,
-    'ppo-run-1': Math.round(ppo1 * 10) / 10,
-    'sac-run-2': Math.round(sac2 * 10) / 10,
-    'td3-run-3': Math.round(td3 * 10) / 10,
-  };
-});
+interface Props {
+  data: PolicyCommandChartData[];
+}
 
-const formatStep = (val: number) => {
-  if (val === 0) return '0';
-  return `${(val / 1000)}k`;
+const COMMAND_COLORS: Record<string, string> = {
+  SELECT: 'hsl(var(--primary))',
+  INSERT: '#34d399', // emerald-400
+  UPDATE: '#fbbf24', // amber-400
+  DELETE: '#f87171', // red-400
+  ALL: '#a78bfa',   // violet-400
 };
 
-export function RewardChart() {
+const CustomTooltip = ({ active, payload, label }: any) => {
+  if (!active || !payload?.length) return null;
   return (
-    <div className="w-full h-full min-h-[350px] p-4 pt-6" data-testid="reward-chart">
+    <div className="bg-popover border border-border rounded-lg p-3 text-xs shadow-lg font-mono">
+      <p className="font-semibold text-foreground mb-1.5">{label}</p>
+      {payload.map((entry: any) => (
+        <div key={entry.name} className="flex items-center gap-2">
+          <span className="w-2 h-2 rounded-full" style={{ background: entry.fill }} />
+          <span className="text-muted-foreground capitalize">{entry.name}:</span>
+          <span className="text-foreground font-bold">{entry.value}</span>
+        </div>
+      ))}
+    </div>
+  );
+};
+
+export function PolicyCommandChart({ data }: Props) {
+  if (!data.length) {
+    return (
+      <div className="w-full h-full min-h-[280px] flex items-center justify-center text-sm text-muted-foreground">
+        No policy data available
+      </div>
+    );
+  }
+
+  return (
+    <div className="w-full h-full min-h-[280px] p-4 pt-6" data-testid="policy-command-chart">
       <ResponsiveContainer width="100%" height="100%">
-        <LineChart data={DUMMY_DATA} margin={{ top: 5, right: 20, bottom: 5, left: 0 }}>
+        <BarChart data={data} margin={{ top: 5, right: 20, bottom: 5, left: 0 }} barSize={28}>
           <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" vertical={false} />
-          <XAxis 
-            dataKey="step" 
-            tickFormatter={formatStep}
-            stroke="hsl(var(--muted-foreground))" 
+          <XAxis
+            dataKey="command"
+            stroke="hsl(var(--muted-foreground))"
             fontSize={12}
             tickLine={false}
             axisLine={false}
             dy={10}
           />
-          <YAxis 
-            stroke="hsl(var(--muted-foreground))" 
+          <YAxis
+            allowDecimals={false}
+            stroke="hsl(var(--muted-foreground))"
             fontSize={12}
             tickLine={false}
             axisLine={false}
             dx={-10}
           />
-          <Tooltip
-            contentStyle={{ 
-              backgroundColor: 'hsl(var(--popover))',
-              border: '1px solid hsl(var(--border))',
-              borderRadius: '8px',
-              color: 'hsl(var(--popover-foreground))',
-              fontSize: '12px',
-              fontFamily: 'var(--font-mono)'
-            }}
-            itemStyle={{ color: 'hsl(var(--foreground))' }}
-            labelFormatter={(label) => `Step: ${formatStep(label as number)}`}
-          />
-          <Legend 
-            wrapperStyle={{ paddingTop: '20px', fontSize: '12px' }}
+          <Tooltip content={<CustomTooltip />} cursor={{ fill: 'hsl(var(--secondary))', radius: 4 }} />
+          <Legend
+            wrapperStyle={{ paddingTop: '16px', fontSize: '12px' }}
             iconType="circle"
+            iconSize={8}
           />
-          <Line 
-            type="monotone" 
-            dataKey="ppo-run-1" 
-            stroke="hsl(var(--primary))" 
-            strokeWidth={2}
-            dot={false}
-            activeDot={{ r: 4, fill: 'hsl(var(--primary))', strokeWidth: 0 }}
-          />
-          <Line 
-            type="monotone" 
-            dataKey="sac-run-2" 
-            stroke="hsl(var(--chart-2))" 
-            strokeWidth={2}
-            dot={false}
-            activeDot={{ r: 4, fill: 'hsl(var(--chart-2))', strokeWidth: 0 }}
-          />
-          <Line 
-            type="monotone" 
-            dataKey="td3-run-3" 
-            stroke="hsl(var(--muted-foreground))" 
-            strokeWidth={1.5}
-            strokeDasharray="4 4"
-            dot={false}
-            activeDot={{ r: 4, fill: 'hsl(var(--muted-foreground))', strokeWidth: 0 }}
-          />
-        </LineChart>
+          <Bar dataKey="permissive" name="Permissive" stackId="a" radius={[0, 0, 0, 0]}>
+            {data.map((entry) => (
+              <Cell
+                key={entry.command}
+                fill={COMMAND_COLORS[entry.command] ?? 'hsl(var(--primary))'}
+                fillOpacity={0.85}
+              />
+            ))}
+          </Bar>
+          <Bar dataKey="restrictive" name="Restrictive" stackId="a" radius={[4, 4, 0, 0]}>
+            {data.map((entry) => (
+              <Cell
+                key={entry.command}
+                fill={COMMAND_COLORS[entry.command] ?? 'hsl(var(--primary))'}
+                fillOpacity={0.4}
+              />
+            ))}
+          </Bar>
+        </BarChart>
       </ResponsiveContainer>
     </div>
   );
 }
+
+// Keep old export name so no import changes are needed in DashboardPage
+export { PolicyCommandChart as RewardChart };

@@ -34,6 +34,8 @@ import type {
   HistoryEntry,
   TableMeta,
 } from "@/lib/simulator/types";
+import { useAuth } from "@/contexts/AuthContext";
+import { useProject } from "@/contexts/ProjectContext";
 
 // ──────────────────────────────────────────────────────────
 // Role definitions
@@ -225,6 +227,10 @@ const DEFAULT_TABLE = "documents";
 const DEFAULT_ACTION: SqlCommand = "SELECT";
 
 export default function SimulatorPage() {
+  // ── Auth + Project context ───────────────────────────────
+  const { accessToken } = useAuth();
+  const { activeProjectId } = useProject();
+
   // ── Config state ────────────────────────────────────────
   const [role, setRole] = useState("authenticated");
   const [userId, setUserId] = useState(SAMPLE_UIDS[0]);
@@ -366,6 +372,19 @@ export default function SimulatorPage() {
     },
     [table],
   );
+
+  // ── Auto-fetch when active project changes ───────────────
+  useEffect(() => {
+    if (activeProjectId && accessToken) {
+      fetchPoliciesFromApi(activeProjectId, accessToken);
+    } else {
+      // Revert to demo when no project is connected
+      setPolicies(DEMO_POLICIES);
+      setTables(DEMO_TABLES);
+      setDataSource("demo");
+      setPolicyError(null);
+    }
+  }, [activeProjectId, accessToken]);
 
   // ── Simulation ──────────────────────────────────────────
   const handleRunSimulation = useCallback(() => {
