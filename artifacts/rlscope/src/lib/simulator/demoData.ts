@@ -342,6 +342,74 @@ export function getDemoPoliciesForTable(tableName: string): RlsPolicy[] {
   return DEMO_POLICIES.filter((p) => p.tableName === tableName);
 }
 
+/**
+ * Extra demo policies used only by the Risk Scanner page.
+ * They demonstrate common security mistakes without affecting
+ * the simulator's demo tables (they reference separate table names).
+ */
+export const SCANNER_DEMO_POLICIES: RlsPolicy[] = [
+  // ── notifications (High: INSERT with no WITH CHECK) ──────
+  {
+    id: "scan_notif_1",
+    schemaName: "public",
+    tableName: "notifications",
+    policyName: "notifications_insert_any_auth",
+    policyType: "PERMISSIVE",
+    command: "INSERT",
+    role: "authenticated",
+    usingExpression: null,
+    checkExpression: null, // ← no WITH CHECK — any authenticated user can insert arbitrary rows
+  },
+  // ── user_settings (High: UPDATE with no USING and no WITH CHECK) ─
+  {
+    id: "scan_settings_1",
+    schemaName: "public",
+    tableName: "user_settings",
+    policyName: "settings_update_all_auth",
+    policyType: "PERMISSIVE",
+    command: "UPDATE",
+    role: "authenticated",
+    usingExpression: null,      // ← no USING — can target any user's settings
+    checkExpression: null,      // ← no WITH CHECK — can set any values
+  },
+  // ── contact_forms (Critical: anonymous INSERT) ───────────
+  {
+    id: "scan_contact_1",
+    schemaName: "public",
+    tableName: "contact_forms",
+    policyName: "contact_forms_insert_anon",
+    policyType: "PERMISSIVE",
+    command: "INSERT",
+    role: "anon",
+    usingExpression: null,
+    checkExpression: null, // anonymous users can insert any data
+  },
+  // ── audit_log (Critical: USING(true) for authenticated) ──
+  {
+    id: "scan_audit_1",
+    schemaName: "public",
+    tableName: "audit_log",
+    policyName: "audit_log_select_all_auth",
+    policyType: "PERMISSIVE",
+    command: "SELECT",
+    role: "authenticated",
+    usingExpression: "true", // every authenticated user can read every audit log row
+    checkExpression: null,
+  },
+  // ── documents (Medium: duplicate of documents_select_own) ─
+  {
+    id: "scan_doc_dup_1",
+    schemaName: "public",
+    tableName: "documents",
+    policyName: "documents_select_mine",
+    policyType: "PERMISSIVE",
+    command: "SELECT",
+    role: "authenticated",
+    usingExpression: "user_id = auth.uid()",
+    checkExpression: null,
+  },
+];
+
 export function getDemoTable(tableName: string): TableMeta | undefined {
   return DEMO_TABLES.find((t) => t.tableName === tableName);
 }

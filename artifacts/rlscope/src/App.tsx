@@ -14,6 +14,7 @@ import DashboardPage from "./pages/DashboardPage";
 import PoliciesPage from "./pages/PoliciesPage";
 import SimulatorPage from "./pages/SimulatorPage";
 import ConnectProjectPage from "./pages/ConnectProjectPage";
+import RiskScannerPage from "./pages/RiskScannerPage";
 
 const queryClient = new QueryClient();
 
@@ -33,6 +34,9 @@ function Router() {
       </Route>
       <Route path="/projects">
         <ProtectedRoute><ConnectProjectPage /></ProtectedRoute>
+      </Route>
+      <Route path="/scanner">
+        <ProtectedRoute><RiskScannerPage /></ProtectedRoute>
       </Route>
       <Route component={NotFound} />
     </Switch>

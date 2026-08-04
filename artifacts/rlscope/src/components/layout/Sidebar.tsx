@@ -9,6 +9,7 @@ import {
   Settings,
   LogOut,
   ChevronRight,
+  ScanSearch,
 } from 'lucide-react';
 import { useProject } from '@/contexts/ProjectContext';
 import { useAuth } from '@/contexts/AuthContext';
@@ -17,6 +18,7 @@ const NAV_ITEMS = [
   { label: 'Overview', href: '/dashboard', icon: LayoutDashboard },
   { label: 'Policies', href: '/policies', icon: ShieldCheck },
   { label: 'Simulator', href: '/simulator', icon: FlaskConical },
+  { label: 'Risk Scanner', href: '/scanner', icon: ScanSearch },
   { label: 'Connect Project', href: '/projects', icon: Database },
 ];
 
