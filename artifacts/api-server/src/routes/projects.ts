@@ -12,6 +12,7 @@ import {
   DeleteProjectParams,
   ListProjectsResponse,
 } from "@workspace/api-zod";
+import { syncPoliciesToDb } from "../services/policySync";
 
 const router: IRouter = Router();
 
@@ -46,7 +47,7 @@ router.get("/projects", requireAuth, async (req, res): Promise<void> => {
 
 /**
  * POST /api/projects
- * Connect a new Supabase project.
+ * Connect a new Supabase project and immediately import its RLS policies.
  */
 router.post("/projects", requireAuth, async (req, res): Promise<void> => {
   const userId = req.user!.id;
@@ -71,12 +72,14 @@ router.post("/projects", requireAuth, async (req, res): Promise<void> => {
   const anonKeyEncrypted = encrypt(anonKey);
   const serviceRoleKeyEncrypted = serviceRoleKey ? encrypt(serviceRoleKey) : null;
 
+  const cleanUrl = supabaseUrl.replace(/\/$/, "");
+
   const [project] = await db
     .insert(connectedProjectsTable)
     .values({
       userId,
       name,
-      supabaseUrl: supabaseUrl.replace(/\/$/, ""), // strip trailing slash
+      supabaseUrl: cleanUrl,
       anonKeyEncrypted,
       serviceRoleKeyEncrypted,
     })
@@ -84,7 +87,35 @@ router.post("/projects", requireAuth, async (req, res): Promise<void> => {
 
   req.log.info({ projectId: project.id, userId }, "Project connected");
 
-  res.status(201).json(CreateProjectResponse.parse(serializeProject(project)));
+  // ── Auto-import policies immediately after connect ────────────────────────
+  // Non-blocking: a failed initial sync never prevents the 201 from returning.
+  let firstSyncError: string | undefined;
+  try {
+    const effectiveKey = serviceRoleKey ?? anonKey;
+    const syncResult = await syncPoliciesToDb(project.id, userId, cleanUrl, effectiveKey);
+    if (syncResult.error) {
+      firstSyncError = syncResult.error;
+      req.log.warn({ projectId: project.id, err: firstSyncError }, "Initial policy sync failed");
+    } else {
+      req.log.info({ projectId: project.id, count: syncResult.count }, "Initial policy sync done");
+    }
+  } catch (err) {
+    firstSyncError = err instanceof Error ? err.message : "Unknown sync error";
+    req.log.warn({ projectId: project.id, err: firstSyncError }, "Initial policy sync threw");
+  }
+
+  // Re-fetch the project row so lastSyncedAt is up-to-date in the response
+  const [updated] = await db
+    .select()
+    .from(connectedProjectsTable)
+    .where(eq(connectedProjectsTable.id, project.id));
+
+  const responseBody = {
+    ...serializeProject(updated ?? project),
+    ...(firstSyncError ? { firstSyncError } : {}),
+  };
+
+  res.status(201).json(CreateProjectResponse.parse(responseBody));
 });
 
 /**
@@ -120,7 +151,7 @@ router.get("/projects/:id", requireAuth, async (req, res): Promise<void> => {
 
 /**
  * DELETE /api/projects/:id
- * Disconnect a Supabase project.
+ * Disconnect a Supabase project (cascade-deletes its stored policies).
  */
 router.delete("/projects/:id", requireAuth, async (req, res): Promise<void> => {
   const userId = req.user!.id;
@@ -167,8 +198,6 @@ export type ResolveProjectKeysResult =
 /**
  * Internal helper: resolve a project and decrypt its keys.
  * Used by the inspector routes.
- *
- * Returns a discriminated union — callers must handle both error cases.
  */
 export async function resolveProjectKeys(
   projectId: string,
@@ -202,9 +231,6 @@ export async function resolveProjectKeys(
   }
 }
 
-/**
- * Log a decryption failure without leaking key material.
- */
 function logDecryptionFailure(projectId: string, err: DecryptionError): void {
   logger.warn(
     { projectId, errMsg: err.message },

@@ -11,14 +11,16 @@ import {
   SimulatePolicyParams,
   SimulatePolicyBody,
   SimulatePolicyResponse,
+  ImportProjectPoliciesParams,
+  ImportProjectPoliciesResponse,
 } from "@workspace/api-zod";
 import {
   fetchTables,
-  fetchPolicies,
   fetchRoles,
   simulatePolicy,
 } from "../services/supabaseInspector";
-import { db, connectedProjectsTable } from "@workspace/db";
+import { syncPoliciesToDb } from "../services/policySync";
+import { db, connectedProjectsTable, policiesTable } from "@workspace/db";
 import { eq, and } from "drizzle-orm";
 
 const router: IRouter = Router();
@@ -29,9 +31,10 @@ const DECRYPTION_FAILED_RESPONSE = {
   code: "PROJECT_CREDENTIALS_DECRYPTION_FAILED",
 } as const;
 
-/**
- * GET /api/projects/:id/tables
- */
+// ---------------------------------------------------------------------------
+// GET /api/projects/:id/tables
+// ---------------------------------------------------------------------------
+
 router.get(
   "/projects/:id/tables",
   requireAuth,
@@ -59,9 +62,10 @@ router.get(
   },
 );
 
-/**
- * GET /api/projects/:id/policies
- */
+// ---------------------------------------------------------------------------
+// GET /api/projects/:id/policies  — served from the application DB
+// ---------------------------------------------------------------------------
+
 router.get(
   "/projects/:id/policies",
   requireAuth,
@@ -72,26 +76,47 @@ router.get(
       return;
     }
 
-    const keys = await resolveProjectKeys(params.data.id, req.user!.id);
-    if (keys.status === "not_found") {
+    // Verify ownership without decrypting credentials
+    const [project] = await db
+      .select({ id: connectedProjectsTable.id })
+      .from(connectedProjectsTable)
+      .where(
+        and(
+          eq(connectedProjectsTable.id, params.data.id),
+          eq(connectedProjectsTable.userId, req.user!.id),
+        ),
+      );
+
+    if (!project) {
       res.status(404).json({ error: "Project not found" });
       return;
     }
-    if (keys.status === "decryption_failed") {
-      res.status(409).json(DECRYPTION_FAILED_RESPONSE);
-      return;
-    }
 
-    const effectiveKey = keys.serviceRoleKey ?? keys.anonKey;
-    const policies = await fetchPolicies(keys.supabaseUrl, effectiveKey);
+    const rows = await db
+      .select()
+      .from(policiesTable)
+      .where(eq(policiesTable.projectId, params.data.id))
+      .orderBy(policiesTable.tableName, policiesTable.policyName);
 
-    res.json(ListProjectPoliciesResponse.parse(policies));
+    const mapped = rows.map((r) => ({
+      schema: r.schema,
+      tableName: r.tableName,
+      policyName: r.policyName,
+      policyType: r.policyType as "PERMISSIVE" | "RESTRICTIVE",
+      command: r.command as "ALL" | "SELECT" | "INSERT" | "UPDATE" | "DELETE",
+      role: r.role,
+      expression: r.expression ?? null,
+      checkExpression: r.checkExpression ?? null,
+    }));
+
+    res.json(ListProjectPoliciesResponse.parse(mapped));
   },
 );
 
-/**
- * GET /api/projects/:id/roles
- */
+// ---------------------------------------------------------------------------
+// GET /api/projects/:id/roles
+// ---------------------------------------------------------------------------
+
 router.get(
   "/projects/:id/roles",
   requireAuth,
@@ -119,9 +144,64 @@ router.get(
   },
 );
 
-/**
- * POST /api/projects/:id/simulate
- */
+// ---------------------------------------------------------------------------
+// POST /api/projects/:id/import  — fetch live from Supabase + persist to DB
+// ---------------------------------------------------------------------------
+
+router.post(
+  "/projects/:id/import",
+  requireAuth,
+  async (req, res): Promise<void> => {
+    const params = ImportProjectPoliciesParams.safeParse(req.params);
+    if (!params.success) {
+      res.status(400).json({ error: params.error.message });
+      return;
+    }
+
+    const keys = await resolveProjectKeys(params.data.id, req.user!.id);
+    if (keys.status === "not_found") {
+      res.status(404).json({ error: "Project not found" });
+      return;
+    }
+    if (keys.status === "decryption_failed") {
+      res.status(409).json(DECRYPTION_FAILED_RESPONSE);
+      return;
+    }
+
+    const effectiveKey = keys.serviceRoleKey ?? keys.anonKey;
+    const result = await syncPoliciesToDb(
+      params.data.id,
+      req.user!.id,
+      keys.supabaseUrl,
+      effectiveKey,
+    );
+
+    if (result.error) {
+      res.status(502).json({
+        error: `Could not fetch policies from the Supabase project: ${result.error}`,
+        code: "UPSTREAM_FETCH_FAILED",
+      });
+      return;
+    }
+
+    req.log.info(
+      { projectId: params.data.id, count: result.count },
+      "Policies imported",
+    );
+
+    res.json(
+      ImportProjectPoliciesResponse.parse({
+        count: result.count,
+        syncedAt: result.syncedAt,
+      }),
+    );
+  },
+);
+
+// ---------------------------------------------------------------------------
+// POST /api/projects/:id/simulate
+// ---------------------------------------------------------------------------
+
 router.post(
   "/projects/:id/simulate",
   requireAuth,
@@ -157,17 +237,6 @@ router.post(
       action: body.data.action,
       payload: body.data.payload as Record<string, unknown>,
     });
-
-    // Update lastSyncedAt
-    await db
-      .update(connectedProjectsTable)
-      .set({ lastSyncedAt: new Date() })
-      .where(
-        and(
-          eq(connectedProjectsTable.id, params.data.id),
-          eq(connectedProjectsTable.userId, req.user!.id),
-        ),
-      );
 
     res.json(SimulatePolicyResponse.parse(result));
   },

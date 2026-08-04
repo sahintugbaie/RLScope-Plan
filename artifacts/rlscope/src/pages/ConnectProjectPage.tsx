@@ -4,7 +4,6 @@ import {
   Database,
   Plus,
   Trash2,
-  ExternalLink,
   CheckCircle2,
   Loader2,
   Eye,
@@ -12,9 +11,11 @@ import {
   AlertTriangle,
   Info,
   Link2,
+  RefreshCw,
 } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
 import { useProject } from "@/contexts/ProjectContext";
+import { apiFetch } from "@/lib/apiClient";
 
 interface ConnectedProject {
   id: string;
@@ -25,13 +26,34 @@ interface ConnectedProject {
   lastSyncedAt: string | null;
 }
 
+interface SyncState {
+  loading: boolean;
+  /** "N policies synced" shown briefly after success */
+  successCount: number | null;
+  error: string | null;
+}
+
+function formatSyncTime(iso: string | null): string {
+  if (!iso) return "Never synced";
+  const d = new Date(iso);
+  const now = Date.now();
+  const diffMs = now - d.getTime();
+  const diffMin = Math.floor(diffMs / 60_000);
+  if (diffMin < 1) return "Just now";
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffH = Math.floor(diffMin / 60);
+  if (diffH < 24) return `${diffH}h ago`;
+  return d.toLocaleDateString();
+}
+
 export default function ConnectProjectPage() {
-  const { accessToken } = useAuth();
+  const { user } = useAuth();
   const { activeProjectId, setActiveProjectId } = useProject();
 
   const [projects, setProjects] = useState<ConnectedProject[]>([]);
   const [loadingProjects, setLoadingProjects] = useState(true);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [syncStates, setSyncStates] = useState<Record<string, SyncState>>({});
 
   // Form state
   const [name, setName] = useState("");
@@ -44,39 +66,77 @@ export default function ConnectProjectPage() {
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitSuccess, setSubmitSuccess] = useState(false);
 
-  const headers = (extra?: HeadersInit): HeadersInit => ({
-    "Content-Type": "application/json",
-    ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
-    ...extra,
-  });
-
   async function loadProjects() {
     setLoadingProjects(true);
     try {
-      const res = await fetch("/api/projects", { headers: headers() });
+      const res = await apiFetch("/api/projects");
       if (res.ok) {
         const data = await res.json();
         setProjects(data);
       }
     } catch {
-      // silently fail
+      // silently fail — user sees empty list
     } finally {
       setLoadingProjects(false);
     }
   }
 
   useEffect(() => {
-    if (accessToken) loadProjects();
-  }, [accessToken]);
+    if (user) loadProjects();
+  }, [user]);
 
+  // ── Sync (import) policies for a single project ───────────────────────────
+  async function handleSync(projectId: string) {
+    setSyncStates((prev) => ({
+      ...prev,
+      [projectId]: { loading: true, successCount: null, error: null },
+    }));
+    try {
+      const res = await apiFetch(`/api/projects/${projectId}/import`, {
+        method: "POST",
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.error ?? `HTTP ${res.status}`);
+      }
+      const data: { count: number; syncedAt: string } = await res.json();
+      // Update lastSyncedAt in local state
+      setProjects((prev) =>
+        prev.map((p) =>
+          p.id === projectId ? { ...p, lastSyncedAt: data.syncedAt } : p,
+        ),
+      );
+      setSyncStates((prev) => ({
+        ...prev,
+        [projectId]: { loading: false, successCount: data.count, error: null },
+      }));
+      // Clear the success badge after 4 s
+      setTimeout(() => {
+        setSyncStates((prev) => ({
+          ...prev,
+          [projectId]: { loading: false, successCount: null, error: null },
+        }));
+      }, 4000);
+    } catch (err) {
+      setSyncStates((prev) => ({
+        ...prev,
+        [projectId]: {
+          loading: false,
+          successCount: null,
+          error: err instanceof Error ? err.message : "Sync failed",
+        },
+      }));
+    }
+  }
+
+  // ── Connect a new project ────────────────────────────────────────────────
   async function handleConnect(e: React.FormEvent) {
     e.preventDefault();
     setSubmitError(null);
     setSubmitting(true);
     try {
-      const res = await fetch("/api/projects", {
+      const res = await apiFetch("/api/projects", {
         method: "POST",
-        headers: headers(),
         body: JSON.stringify({
           name,
           supabaseUrl,
@@ -97,6 +157,18 @@ export default function ConnectProjectPage() {
       setServiceRoleKey("");
       setSubmitSuccess(true);
       setTimeout(() => setSubmitSuccess(false), 3000);
+
+      // If auto-sync produced an error, surface it on the new row
+      if (project.firstSyncError) {
+        setSyncStates((prev) => ({
+          ...prev,
+          [project.id]: {
+            loading: false,
+            successCount: null,
+            error: `Initial sync failed: ${project.firstSyncError}`,
+          },
+        }));
+      }
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : "An error occurred");
     } finally {
@@ -104,13 +176,11 @@ export default function ConnectProjectPage() {
     }
   }
 
+  // ── Delete a project ─────────────────────────────────────────────────────
   async function handleDelete(id: string) {
     setDeletingId(id);
     try {
-      const res = await fetch(`/api/projects/${id}`, {
-        method: "DELETE",
-        headers: headers(),
-      });
+      const res = await apiFetch(`/api/projects/${id}`, { method: "DELETE" });
       if (res.ok || res.status === 204) {
         setProjects((prev) => prev.filter((p) => p.id !== id));
         if (activeProjectId === id) setActiveProjectId(null);
@@ -130,11 +200,9 @@ export default function ConnectProjectPage() {
       </header>
 
       <div className="p-6 max-w-2xl mx-auto space-y-8">
-        {/* Connected projects list */}
+        {/* ── Connected projects list ────────────────────────────────────── */}
         <div className="space-y-3">
-          <h2 className="text-sm font-semibold text-foreground">
-            Connected Projects
-          </h2>
+          <h2 className="text-sm font-semibold text-foreground">Connected Projects</h2>
 
           {loadingProjects ? (
             <div className="flex items-center gap-2 text-sm text-muted-foreground py-4">
@@ -148,63 +216,106 @@ export default function ConnectProjectPage() {
             </div>
           ) : (
             <div className="space-y-2">
-              {projects.map((project) => (
-                <div
-                  key={project.id}
-                  className={`flex items-center gap-3 p-4 rounded-xl border transition-colors ${
-                    activeProjectId === project.id
-                      ? "border-primary/30 bg-primary/5"
-                      : "border-border bg-card/50"
-                  }`}
-                >
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2">
-                      <p className="font-medium text-sm truncate">{project.name}</p>
-                      {activeProjectId === project.id && (
-                        <span className="text-[10px] font-bold text-primary bg-primary/10 border border-primary/20 px-1.5 py-0.5 rounded-full uppercase">
-                          Active
-                        </span>
-                      )}
-                      {project.hasServiceRoleKey && (
-                        <span className="text-[10px] text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-1.5 py-0.5 rounded-full">
-                          Service key
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-xs text-muted-foreground font-mono truncate mt-0.5">
-                      {project.supabaseUrl}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    {activeProjectId !== project.id && (
-                      <button
-                        onClick={() => setActiveProjectId(project.id)}
-                        className="text-xs text-muted-foreground hover:text-foreground px-2.5 py-1.5 rounded-md hover:bg-secondary/50 transition-colors border border-border/50"
-                        data-testid={`btn-set-active-${project.id}`}
-                      >
-                        Set Active
-                      </button>
-                    )}
-                    <button
-                      onClick={() => handleDelete(project.id)}
-                      disabled={deletingId === project.id}
-                      className="p-1.5 text-muted-foreground/60 hover:text-destructive rounded-md hover:bg-destructive/10 transition-colors"
-                      data-testid={`btn-delete-project-${project.id}`}
+              {projects.map((project) => {
+                const sync = syncStates[project.id] ?? {
+                  loading: false,
+                  successCount: null,
+                  error: null,
+                };
+                return (
+                  <div key={project.id} className="space-y-1.5">
+                    <div
+                      className={`flex items-center gap-3 p-4 rounded-xl border transition-colors ${
+                        activeProjectId === project.id
+                          ? "border-primary/30 bg-primary/5"
+                          : "border-border bg-card/50"
+                      }`}
                     >
-                      {deletingId === project.id ? (
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                      ) : (
-                        <Trash2 className="w-4 h-4" />
-                      )}
-                    </button>
+                      {/* Project info */}
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <p className="font-medium text-sm truncate">{project.name}</p>
+                          {activeProjectId === project.id && (
+                            <span className="text-[10px] font-bold text-primary bg-primary/10 border border-primary/20 px-1.5 py-0.5 rounded-full uppercase">
+                              Active
+                            </span>
+                          )}
+                          {project.hasServiceRoleKey && (
+                            <span className="text-[10px] text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-1.5 py-0.5 rounded-full">
+                              Service key
+                            </span>
+                          )}
+                          {/* Transient success badge */}
+                          {sync.successCount !== null && (
+                            <span className="text-[10px] text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-1.5 py-0.5 rounded-full flex items-center gap-1">
+                              <CheckCircle2 className="w-2.5 h-2.5" />
+                              {sync.successCount} policies synced
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-muted-foreground font-mono truncate mt-0.5">
+                          {project.supabaseUrl}
+                        </p>
+                        <p className="text-[11px] text-muted-foreground/60 mt-0.5">
+                          Last synced: {formatSyncTime(project.lastSyncedAt)}
+                        </p>
+                      </div>
+
+                      {/* Actions */}
+                      <div className="flex items-center gap-2 shrink-0">
+                        {activeProjectId !== project.id && (
+                          <button
+                            onClick={() => setActiveProjectId(project.id)}
+                            className="text-xs text-muted-foreground hover:text-foreground px-2.5 py-1.5 rounded-md hover:bg-secondary/50 transition-colors border border-border/50"
+                            data-testid={`btn-set-active-${project.id}`}
+                          >
+                            Set Active
+                          </button>
+                        )}
+                        <button
+                          onClick={() => handleSync(project.id)}
+                          disabled={sync.loading}
+                          className="flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground px-2.5 py-1.5 rounded-md hover:bg-secondary/50 transition-colors border border-border/50 disabled:opacity-50"
+                          data-testid={`btn-sync-project-${project.id}`}
+                          title="Sync policies from Supabase"
+                        >
+                          {sync.loading ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <RefreshCw className="w-3.5 h-3.5" />
+                          )}
+                          Sync
+                        </button>
+                        <button
+                          onClick={() => handleDelete(project.id)}
+                          disabled={deletingId === project.id}
+                          className="p-1.5 text-muted-foreground/60 hover:text-destructive rounded-md hover:bg-destructive/10 transition-colors"
+                          data-testid={`btn-delete-project-${project.id}`}
+                        >
+                          {deletingId === project.id ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <Trash2 className="w-4 h-4" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Per-project sync error */}
+                    {sync.error && (
+                      <div className="flex items-start gap-2 px-3 py-2 rounded-lg bg-destructive/10 border border-destructive/20 text-xs text-destructive">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                        {sync.error}
+                      </div>
+                    )}
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
 
-        {/* Connect new project form */}
+        {/* ── Connect new project form ───────────────────────────────────── */}
         <div className="bg-card border border-border rounded-2xl overflow-hidden">
           <div className="px-6 py-4 border-b border-border/50 bg-secondary/20 flex items-center gap-2">
             <Plus className="w-4 h-4 text-primary" />
@@ -215,7 +326,7 @@ export default function ConnectProjectPage() {
             {submitSuccess && (
               <div className="flex items-center gap-2 p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-sm text-emerald-400">
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
-                Project connected successfully and set as active.
+                Project connected and policies imported.
               </div>
             )}
             {submitError && (
@@ -303,9 +414,8 @@ export default function ConnectProjectPage() {
               </div>
               <div className="flex items-start gap-1.5 text-[11px] text-muted-foreground/70 bg-secondary/30 border border-border/30 rounded-md p-2.5 mt-1">
                 <Info className="w-3.5 h-3.5 shrink-0 mt-0.5 text-primary/60" />
-                The service role key enables full RLS policy inspection and
-                simulation. It is encrypted with AES-256 before storage and is
-                never exposed to the browser.
+                The service role key enables full RLS policy inspection and simulation. It is
+                encrypted with AES-256 before storage and is never exposed to the browser.
               </div>
             </div>
 

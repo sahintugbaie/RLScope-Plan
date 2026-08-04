@@ -10,6 +10,7 @@ import {
   Info,
   Database,
   FlaskConical,
+  RefreshCw,
 } from 'lucide-react';
 import { PolicyTypeBadge } from '../components/policies/PolicyTypeBadge';
 import { CommandBadge } from '../components/policies/CommandBadge';
@@ -64,6 +65,17 @@ const DEMO_MAPPED: Policy[] = DEMO_POLICIES.map((p) => ({
   checkExpression: p.checkExpression,
 }));
 
+function formatSyncTime(iso: string | null | undefined): string | null {
+  if (!iso) return null;
+  const d = new Date(iso);
+  const diffMin = Math.floor((Date.now() - d.getTime()) / 60_000);
+  if (diffMin < 1) return 'just now';
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffH = Math.floor(diffMin / 60);
+  if (diffH < 24) return `${diffH}h ago`;
+  return d.toLocaleDateString();
+}
+
 export default function PoliciesPage() {
   const { user } = useAuth();
   const { activeProjectId } = useProject();
@@ -74,6 +86,11 @@ export default function PoliciesPage() {
   const [error, setError] = useState<string | null>(null);
   const [isDemo, setIsDemo] = useState(true);
 
+  // Last-synced time from the project row (populated on load + after refresh)
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [syncing, setSyncing] = useState(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
+
   // ── Filter state ─────────────────────────────────────────
   const [search, setSearch] = useState('');
   const [filterTable, setFilterTable] = useState('ALL');
@@ -81,10 +98,12 @@ export default function PoliciesPage() {
   const [filterRole, setFilterRole] = useState('ALL');
   const [filterType, setFilterType] = useState('ALL');
 
+  // ── Fetch stored policies from the DB ────────────────────
   const fetchPolicies = useCallback(async () => {
     if (!activeProjectId || !user) {
       setPolicies(DEMO_MAPPED);
       setIsDemo(true);
+      setLastSyncedAt(null);
       return;
     }
 
@@ -92,9 +111,12 @@ export default function PoliciesPage() {
     setError(null);
 
     try {
-      const res = await apiFetch(`/api/projects/${activeProjectId}/policies`);
+      const [policiesRes, projectRes] = await Promise.all([
+        apiFetch(`/api/projects/${activeProjectId}/policies`),
+        apiFetch(`/api/projects/${activeProjectId}`),
+      ]);
 
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!policiesRes.ok) throw new Error(`HTTP ${policiesRes.status}`);
 
       const data: Array<{
         schema: string;
@@ -105,7 +127,12 @@ export default function PoliciesPage() {
         role: string;
         expression: string | null;
         checkExpression: string | null;
-      }> = await res.json();
+      }> = await policiesRes.json();
+
+      if (projectRes.ok) {
+        const proj = await projectRes.json();
+        setLastSyncedAt(proj.lastSyncedAt ?? null);
+      }
 
       const mapped: Policy[] = data.map((p, i) => ({
         id: `live_${i}`,
@@ -121,7 +148,6 @@ export default function PoliciesPage() {
 
       setPolicies(mapped);
       setIsDemo(false);
-      // Reset filters when data changes
       setFilterTable('ALL');
       setFilterCommand('ALL');
       setFilterRole('ALL');
@@ -140,10 +166,36 @@ export default function PoliciesPage() {
     fetchPolicies();
   }, [fetchPolicies]);
 
+  // ── Refresh (import) — calls the import endpoint then re-fetches ──────────
+  const handleRefresh = useCallback(async () => {
+    if (!activeProjectId) return;
+    setSyncing(true);
+    setSyncError(null);
+    try {
+      const res = await apiFetch(`/api/projects/${activeProjectId}/import`, {
+        method: 'POST',
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.error ?? `HTTP ${res.status}`);
+      }
+      // Re-fetch policies from DB now that they're updated
+      await fetchPolicies();
+    } catch (err) {
+      setSyncError(err instanceof Error ? err.message : 'Refresh failed');
+    } finally {
+      setSyncing(false);
+    }
+  }, [activeProjectId, fetchPolicies]);
+
   // ── Filtering ────────────────────────────────────────────
   const filteredPolicies = policies.filter((p) => {
-    if (search && !p.name.toLowerCase().includes(search.toLowerCase()) &&
-        !p.table.toLowerCase().includes(search.toLowerCase())) return false;
+    if (
+      search &&
+      !p.name.toLowerCase().includes(search.toLowerCase()) &&
+      !p.table.toLowerCase().includes(search.toLowerCase())
+    )
+      return false;
     if (filterTable !== 'ALL' && p.table !== filterTable) return false;
     if (filterCommand !== 'ALL' && p.command !== filterCommand) return false;
     if (filterRole !== 'ALL' && p.role !== filterRole) return false;
@@ -160,6 +212,8 @@ export default function PoliciesPage() {
     if (p.checkExpression) parts.push(`WITH CHECK: ${p.checkExpression}`);
     return parts.join(' | ') || null;
   };
+
+  const syncLabel = formatSyncTime(lastSyncedAt);
 
   return (
     <DashboardLayout>
@@ -180,22 +234,45 @@ export default function PoliciesPage() {
           )}
           {loading && <Loader2 className="w-4 h-4 text-muted-foreground animate-spin" />}
         </div>
+
         <div className="flex items-center gap-3">
+          {/* Last-synced timestamp */}
+          {!isDemo && syncLabel && (
+            <span className="hidden sm:block text-[11px] text-muted-foreground/60">
+              Synced {syncLabel}
+            </span>
+          )}
+
+          {/* Refresh button — re-imports from Supabase */}
+          {!isDemo && (
+            <button
+              onClick={handleRefresh}
+              disabled={syncing || loading}
+              className="flex items-center gap-2 px-3 py-1.5 bg-primary/10 text-primary border border-primary/20 rounded-md text-sm font-medium hover:bg-primary/20 transition-colors disabled:opacity-50"
+              data-testid="btn-refresh-import"
+              title="Re-import policies from your Supabase project"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+              Refresh
+            </button>
+          )}
+
+          {/* Fallback reload-from-DB button shown in demo mode too */}
           <button
             onClick={fetchPolicies}
             disabled={loading}
             className="flex items-center gap-2 px-3 py-1.5 bg-secondary text-foreground rounded-md text-sm font-medium hover:bg-secondary/70 transition-colors border border-border disabled:opacity-50"
-            data-testid="btn-refresh"
+            data-testid="btn-reload"
           >
             <RotateCcw className={`w-4 h-4 text-muted-foreground ${loading ? 'animate-spin' : ''}`} />
-            Refresh
+            Reload
           </button>
         </div>
       </header>
 
       <div className="p-6 max-w-[1600px] mx-auto space-y-5">
 
-        {/* No project banner */}
+        {/* No project / demo banner */}
         {isDemo && !loading && !error && (
           <div className="flex items-center justify-between gap-4 p-3.5 rounded-xl bg-primary/5 border border-primary/20">
             <div className="flex items-center gap-2.5">
@@ -208,7 +285,10 @@ export default function PoliciesPage() {
               </p>
             </div>
             {!activeProjectId && (
-              <Link href="/projects" className="text-xs font-semibold text-primary hover:underline whitespace-nowrap flex items-center gap-1">
+              <Link
+                href="/projects"
+                className="text-xs font-semibold text-primary hover:underline whitespace-nowrap flex items-center gap-1"
+              >
                 <Database className="w-3.5 h-3.5" />
                 Connect project →
               </Link>
@@ -216,19 +296,26 @@ export default function PoliciesPage() {
           </div>
         )}
 
-        {/* Error banner */}
+        {/* Fetch error banner */}
         {error && (
           <div className="flex items-center gap-2.5 p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/20">
             <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
-            <p className="text-sm text-amber-300">
-              {error} — showing demo data.
-            </p>
+            <p className="text-sm text-amber-300">{error} — showing demo data.</p>
+          </div>
+        )}
+
+        {/* Sync error banner */}
+        {syncError && (
+          <div className="flex items-center gap-2.5 p-3.5 rounded-xl bg-destructive/10 border border-destructive/20">
+            <AlertTriangle className="w-4 h-4 text-destructive shrink-0" />
+            <p className="text-sm text-destructive">{syncError}</p>
           </div>
         )}
 
         <div className="flex items-center justify-between">
           <p className="text-sm text-muted-foreground">
-            {filteredPolicies.length} of {policies.length} polic{policies.length === 1 ? 'y' : 'ies'}
+            {filteredPolicies.length} of {policies.length} polic
+            {policies.length === 1 ? 'y' : 'ies'}
           </p>
         </div>
 
@@ -315,15 +402,43 @@ export default function PoliciesPage() {
                   <TableRow key={i} className="border-border/50">
                     {[1, 2, 3, 4, 5, 6, 7].map((j) => (
                       <TableCell key={j}>
-                        <div className="h-4 bg-secondary/60 rounded animate-pulse" style={{ width: `${50 + (j * 17) % 40}%` }} />
+                        <div
+                          className="h-4 bg-secondary/60 rounded animate-pulse"
+                          style={{ width: `${50 + (j * 17) % 40}%` }}
+                        />
                       </TableCell>
                     ))}
                   </TableRow>
                 ))
               ) : filteredPolicies.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={7} className="text-center py-12 text-muted-foreground">
-                    No policies found matching your filters.
+                  <TableCell colSpan={7} className="text-center py-14">
+                    {!isDemo && activeProjectId ? (
+                      <div className="space-y-2">
+                        <Database className="w-8 h-8 mx-auto text-muted-foreground/30" />
+                        <p className="text-sm text-muted-foreground">
+                          No policies found.{' '}
+                          {search || filterTable !== 'ALL' || filterCommand !== 'ALL' || filterRole !== 'ALL' || filterType !== 'ALL'
+                            ? 'Try clearing your filters.'
+                            : (
+                              <span>
+                                Click{' '}
+                                <button
+                                  onClick={handleRefresh}
+                                  className="text-primary hover:underline font-medium"
+                                >
+                                  Refresh
+                                </button>{' '}
+                                to sync policies from your Supabase project.
+                              </span>
+                            )}
+                        </p>
+                      </div>
+                    ) : (
+                      <p className="text-muted-foreground text-sm">
+                        No policies found matching your filters.
+                      </p>
+                    )}
                   </TableCell>
                 </TableRow>
               ) : (
@@ -337,7 +452,8 @@ export default function PoliciesPage() {
                       </TableCell>
                       <TableCell>
                         <span className="font-mono text-xs px-2 py-1 bg-secondary rounded text-muted-foreground">
-                          {policy.schema !== 'public' ? `${policy.schema}.` : ''}{policy.table}
+                          {policy.schema !== 'public' ? `${policy.schema}.` : ''}
+                          {policy.table}
                         </span>
                       </TableCell>
                       <TableCell>
@@ -372,10 +488,16 @@ export default function PoliciesPage() {
                             <TooltipContent side="top" className="max-w-[440px]">
                               <div className="font-mono text-xs space-y-1">
                                 {policy.expression && (
-                                  <p><span className="text-muted-foreground">USING:</span> {policy.expression}</p>
+                                  <p>
+                                    <span className="text-muted-foreground">USING:</span>{' '}
+                                    {policy.expression}
+                                  </p>
                                 )}
                                 {policy.checkExpression && (
-                                  <p><span className="text-muted-foreground">WITH CHECK:</span> {policy.checkExpression}</p>
+                                  <p>
+                                    <span className="text-muted-foreground">WITH CHECK:</span>{' '}
+                                    {policy.checkExpression}
+                                  </p>
                                 )}
                               </div>
                             </TooltipContent>

@@ -4,6 +4,8 @@
  * Api
  * RLScope API specification
  * OpenAPI spec version: 0.2.0
+ *
+ * NOTE: Non-generated schemas appended below the generated block.
  */
 import * as zod from 'zod';
 
@@ -198,6 +200,21 @@ export const SimulatePolicyResponse = zod.object({
   "result": zod.enum(['PASS', 'FAIL', 'SKIP'])
 })),
   "visibleRows": zod.array(zod.record(zod.string(), zod.unknown())).nullish()
+})
+
+
+/**
+ * @summary Import (sync) RLS policies from the connected Supabase project into the app DB
+ */
+export const ImportProjectPoliciesParams = zod.object({
+  "id": zod.coerce.string()
+})
+
+export const ImportProjectPoliciesResponse = zod.object({
+  "count": zod.number(),
+  "syncedAt": zod.coerce.date(),
+  /** Present only when the initial sync during project connect failed */
+  "firstSyncError": zod.string().nullish()
 })
 
 
