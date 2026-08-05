@@ -4,7 +4,7 @@
  * Attaches the verified user info to req.user.
  */
 import type { Request, Response, NextFunction } from "express";
-import { getSupabaseAdminClient } from "../lib/supabase";
+import { verifyToken } from "../lib/supabase";
 
 export interface AuthenticatedUser {
   id: string;
@@ -39,18 +39,17 @@ export async function requireAuth(
   const token = authHeader.slice(7);
 
   try {
-    const supabase = getSupabaseAdminClient();
-    const { data, error } = await supabase.auth.getUser(token);
+    const user = await verifyToken(token);
 
-    if (error || !data.user) {
-      req.log.warn({ error: error?.message }, "JWT validation failed");
+    if (!user) {
+      req.log.warn("JWT validation failed: invalid or expired token");
       res.status(401).json({ error: "Invalid or expired token" });
       return;
     }
 
     req.user = {
-      id: data.user.id,
-      email: data.user.email ?? "",
+      id: user.id,
+      email: user.email ?? "",
     };
 
     next();

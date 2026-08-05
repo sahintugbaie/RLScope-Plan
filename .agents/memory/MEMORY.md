@@ -5,3 +5,4 @@
 - [api-zod composite TypeScript](api-zod-rebuild.md) — api-zod uses composite TS with emitDeclarationOnly; rebuild required after schema changes
 - [Simulation architecture](simulation-arch.md) — simulation runs client-side via engine.ts, not via backend API; backend /simulate uses stored DB policies + jwtClaims
 - [Risk Scanner architecture](risk-scanner-arch.md) — pure TS engine in lib/riskScanner.ts; page at /scanner; SCANNER_DEMO_POLICIES in demoData.ts (separate from DEMO_POLICIES used by simulator)
+- [API server WebSocket / Supabase client crash](api-server-websocket.md) — never use createClient() in API server; use verifyToken()/getAdminUser() direct-fetch helpers instead

@@ -3,7 +3,7 @@ import { eq } from "drizzle-orm";
 import { db, usersTable } from "@workspace/db";
 import { requireAuth } from "../middlewares/auth";
 import { GetMeResponse, SyncUserResponse } from "@workspace/api-zod";
-import { getSupabaseAdminClient } from "../lib/supabase";
+import { getAdminUser } from "../lib/supabase";
 
 const router: IRouter = Router();
 
@@ -43,10 +43,9 @@ router.get("/auth/me", requireAuth, async (req, res): Promise<void> => {
 router.post("/auth/sync", requireAuth, async (req, res): Promise<void> => {
   const userId = req.user!.id;
 
-  // Fetch full profile from Supabase Auth
-  const supabase = getSupabaseAdminClient();
-  const { data: authData } = await supabase.auth.admin.getUserById(userId);
-  const profile = authData?.user;
+  // Fetch full profile from Supabase Auth to pick up name and avatar from
+  // OAuth providers. Falls back to the JWT-extracted email if the call fails.
+  const profile = await getAdminUser(userId);
 
   const email = profile?.email ?? req.user!.email;
   const fullName =
