@@ -7,13 +7,19 @@
  */
 import { db, connectedProjectsTable, policiesTable } from "@workspace/db";
 import { eq, and } from "drizzle-orm";
-import { fetchPolicies } from "./supabaseInspector";
+import { fetchPolicies, SetupRequiredError } from "./supabaseInspector";
 
 export interface SyncResult {
   count: number;
   syncedAt: Date;
-  /** Populated when fetchPolicies throws or returns an error */
+  /** Populated when fetchPolicies throws a generic error */
   error?: string;
+  /**
+   * True when get_rlscope_policies() does not exist in the user's project.
+   * The caller should surface setupSql to the user.
+   */
+  setupRequired?: true;
+  setupSql?: string;
 }
 
 /**
@@ -38,6 +44,14 @@ export async function syncPoliciesToDb(
   try {
     fetched = await fetchPolicies(supabaseUrl, effectiveKey);
   } catch (err) {
+    if (err instanceof SetupRequiredError) {
+      return {
+        count: 0,
+        syncedAt: new Date(),
+        setupRequired: true,
+        setupSql: err.setupSql,
+      };
+    }
     const message = err instanceof Error ? err.message : "Unknown error fetching policies";
     return { count: 0, syncedAt: new Date(), error: message };
   }

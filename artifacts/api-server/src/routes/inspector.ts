@@ -176,6 +176,17 @@ router.post(
       effectiveKey,
     );
 
+    if (result.setupRequired) {
+      res.status(409).json({
+        error: result.setupSql!,
+        code: "SETUP_REQUIRED",
+        message:
+          "The function public.get_rlscope_policies() does not exist in your Supabase project. " +
+          "Run the SQL below once in the Supabase SQL editor, then click Refresh again.",
+      });
+      return;
+    }
+
     if (result.error) {
       res.status(502).json({
         error: `Could not fetch policies from the Supabase project: ${result.error}`,

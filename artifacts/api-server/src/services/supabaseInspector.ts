@@ -117,13 +117,80 @@ async function fetchTablesViaRest(
 }
 
 /**
- * Fetch RLS policies from pg_policies via a direct REST query.
+ * SQL that must be run once in the user's Supabase project SQL editor.
+ * Creates a SECURITY DEFINER function in `public` that reads
+ * pg_catalog.pg_policies — the only reliable way to list RLS policies
+ * with a service_role key, since pg_catalog is not exposed via PostgREST
+ * (PGRST106: "Only the following schemas are exposed: public, graphql_public")
+ * and the /pg/policies pg-meta API is internal and not accessible publicly.
+ */
+export const RLSCOPE_SETUP_SQL = `-- Run this once in your Supabase SQL editor to allow RLScope to read your policies.
+CREATE OR REPLACE FUNCTION public.get_rlscope_policies()
+RETURNS TABLE (
+  schema            text,
+  "tableName"       text,
+  "policyName"      text,
+  "policyType"      text,
+  command           text,
+  role              text,
+  expression        text,
+  "checkExpression" text
+)
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+  SELECT
+    schemaname::text,
+    tablename::text,
+    policyname::text,
+    permissive::text,
+    cmd::text,
+    COALESCE((roles::text[])[1], 'public'),
+    qual::text,
+    with_check::text
+  FROM pg_catalog.pg_policies;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.get_rlscope_policies() TO service_role;`;
+
+/**
+ * Thrown by fetchPolicies when get_rlscope_policies does not exist in the
+ * user's project.  The caller should surface RLSCOPE_SETUP_SQL to the user.
+ */
+export class SetupRequiredError extends Error {
+  readonly setupSql: string;
+  constructor() {
+    super(
+      "The function public.get_rlscope_policies() does not exist in your Supabase project. " +
+        "Run the one-time setup SQL shown below in the Supabase SQL editor, then click Refresh again.",
+    );
+    this.name = "SetupRequiredError";
+    this.setupSql = RLSCOPE_SETUP_SQL;
+  }
+}
+
+/**
+ * Fetch RLS policies by calling the get_rlscope_policies() RPC helper.
+ *
+ * That function must exist in the user's public schema (SECURITY DEFINER,
+ * reads pg_catalog.pg_policies).  If it is absent PostgREST returns
+ * PGRST202 (404); we throw SetupRequiredError so the caller can surface
+ * the one-time setup SQL to the user.
+ *
+ * There is no working fallback: pg_catalog is not in PostgREST's exposed
+ * schemas (PGRST106) and /pg/policies is a Supabase-internal endpoint that
+ * is never publicly accessible.
  */
 export async function fetchPolicies(
   supabaseUrl: string,
   serviceRoleKey: string,
 ): Promise<RlsPolicy[]> {
-  const response = await fetch(`${supabaseUrl}/rest/v1/rpc/get_rlscope_policies`, {
+  // Normalise URL — strip any accidental /rest/v1 suffix stored by older
+  // versions of the Connect Project flow.
+  const base = supabaseUrl.replace(/\/rest\/v1\/?$/, "").replace(/\/$/, "");
+
+  const response = await fetch(`${base}/rest/v1/rpc/get_rlscope_policies`, {
     method: "POST",
     headers: {
       apikey: serviceRoleKey,
@@ -134,47 +201,13 @@ export async function fetchPolicies(
   });
 
   if (!response.ok) {
-    return fetchPoliciesViaMeta(supabaseUrl, serviceRoleKey);
+    // PGRST202 (HTTP 404): function not found in schema cache.
+    // Any other non-ok status is also unrecoverable without a working function.
+    throw new SetupRequiredError();
   }
 
   const data = await response.json();
   return (data as RlsPolicy[]) ?? [];
-}
-
-async function fetchPoliciesViaMeta(
-  supabaseUrl: string,
-  serviceRoleKey: string,
-): Promise<RlsPolicy[]> {
-  const response = await fetch(`${supabaseUrl}/pg/policies`, {
-    headers: {
-      apikey: serviceRoleKey,
-      Authorization: `Bearer ${serviceRoleKey}`,
-    },
-  });
-
-  if (!response.ok) return [];
-
-  const data = (await response.json()) as Array<{
-    schema: string;
-    table: string;
-    name: string;
-    permissive: string;
-    command: string;
-    roles: string[];
-    definition: string | null;
-    check: string | null;
-  }>;
-
-  return data.map((p) => ({
-    schema: p.schema,
-    tableName: p.table,
-    policyName: p.name,
-    policyType: p.permissive === "PERMISSIVE" ? "PERMISSIVE" : "RESTRICTIVE",
-    command: (p.command ?? "ALL") as RlsPolicy["command"],
-    role: p.roles?.[0] ?? "public",
-    expression: p.definition ?? null,
-    checkExpression: p.check ?? null,
-  }));
 }
 
 /**

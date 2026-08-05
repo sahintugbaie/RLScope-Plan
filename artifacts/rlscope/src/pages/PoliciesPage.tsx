@@ -11,6 +11,9 @@ import {
   Database,
   FlaskConical,
   RefreshCw,
+  Copy,
+  CheckCheck,
+  Terminal,
 } from 'lucide-react';
 import { PolicyTypeBadge } from '../components/policies/PolicyTypeBadge';
 import { CommandBadge } from '../components/policies/CommandBadge';
@@ -90,6 +93,8 @@ export default function PoliciesPage() {
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
+  const [setupSql, setSetupSql] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
 
   // ── Filter state ─────────────────────────────────────────
   const [search, setSearch] = useState('');
@@ -172,12 +177,21 @@ export default function PoliciesPage() {
     if (!activeProjectId) return;
     setSyncing(true);
     setSyncError(null);
+    setSetupSql(null);
+    setCopied(false);
     try {
       const res = await apiFetch(`/api/projects/${activeProjectId}/import`, {
         method: 'POST',
       });
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
+        if (res.status === 409 && body.code === 'SETUP_REQUIRED') {
+          // The get_rlscope_policies() helper function doesn't exist yet.
+          // Show the one-time setup SQL; the user runs it, then clicks Refresh again.
+          setSetupSql(body.error ?? '');
+          setSyncError(body.message ?? 'One-time database setup required — see SQL below.');
+          return;
+        }
         throw new Error(body.error ?? `HTTP ${res.status}`);
       }
       // Re-fetch policies from DB now that they're updated
@@ -188,6 +202,14 @@ export default function PoliciesPage() {
       setSyncing(false);
     }
   }, [activeProjectId, fetchPolicies]);
+
+  const handleCopySetupSql = useCallback(() => {
+    if (!setupSql) return;
+    navigator.clipboard.writeText(setupSql).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    });
+  }, [setupSql]);
 
   // ── Filtering ────────────────────────────────────────────
   const filteredPolicies = policies.filter((p) => {
@@ -310,6 +332,34 @@ export default function PoliciesPage() {
           <div className="flex items-center gap-2.5 p-3.5 rounded-xl bg-destructive/10 border border-destructive/20">
             <AlertTriangle className="w-4 h-4 text-destructive shrink-0" />
             <p className="text-sm text-destructive">{syncError}</p>
+          </div>
+        )}
+
+        {/* Setup-required panel: shown when get_rlscope_policies() is missing */}
+        {setupSql && (
+          <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 overflow-hidden">
+            <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-amber-500/20">
+              <div className="flex items-center gap-2">
+                <Terminal className="w-4 h-4 text-amber-400 shrink-0" />
+                <span className="text-sm font-semibold text-amber-300">One-time setup required</span>
+              </div>
+              <span className="text-xs text-muted-foreground">Run in Supabase SQL Editor → click Refresh again</span>
+            </div>
+            <div className="relative">
+              <pre className="text-xs text-muted-foreground font-mono leading-relaxed p-4 overflow-x-auto whitespace-pre">
+                {setupSql}
+              </pre>
+              <button
+                onClick={handleCopySetupSql}
+                className="absolute top-3 right-3 flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-card border border-border text-xs text-muted-foreground hover:text-foreground hover:border-primary/40 transition-colors"
+                title="Copy SQL"
+              >
+                {copied
+                  ? <><CheckCheck className="w-3.5 h-3.5 text-green-400" /><span className="text-green-400">Copied</span></>
+                  : <><Copy className="w-3.5 h-3.5" />Copy</>
+                }
+              </button>
+            </div>
           </div>
         )}
 
