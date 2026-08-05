@@ -23,16 +23,32 @@ interface SupabaseConfig {
   serviceRoleKey: string;
 }
 
+function normaliseUrl(raw: string): string {
+  // SUPABASE_URL must be the project root (https://<ref>.supabase.co), NOT the
+  // REST API endpoint (/rest/v1). Strip any accidental /rest/v1 suffix so that
+  // auth calls go to /auth/v1/user instead of /rest/v1/auth/v1/user (which
+  // Supabase rejects with 401 regardless of token validity).
+  const stripped = raw.replace(/\/rest\/v1\/?$/, "").replace(/\/$/, "");
+  if (stripped !== raw.replace(/\/$/, "")) {
+    logger.error(
+      { raw, stripped },
+      "SUPABASE_URL contains '/rest/v1' — stripped to project root. " +
+        "Update the SUPABASE_URL secret to https://<ref>.supabase.co only.",
+    );
+  }
+  return stripped;
+}
+
 function getConfig(): SupabaseConfig {
-  const url = process.env.SUPABASE_URL;
+  const raw = process.env.SUPABASE_URL;
   const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!url || !serviceRoleKey) {
+  if (!raw || !serviceRoleKey) {
     logger.error(
       "SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required for admin operations",
     );
     throw new Error("Supabase admin credentials are not configured");
   }
-  return { url, serviceRoleKey };
+  return { url: normaliseUrl(raw), serviceRoleKey };
 }
 
 export interface SupabaseUser {
