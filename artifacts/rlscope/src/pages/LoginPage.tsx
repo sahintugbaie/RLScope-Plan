@@ -1,13 +1,25 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link, useLocation } from 'wouter';
 import { Activity, Github, Loader2 } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { supabase } from '@/lib/supabase';
 import { useToast } from '@/hooks/use-toast';
+import { useAuth } from '@/contexts/AuthContext';
 
 export default function LoginPage() {
   const [, setLocation] = useLocation();
   const { toast } = useToast();
+  const { user } = useAuth();
+
+  // Navigate to dashboard as soon as AuthContext has committed the session.
+  // This replaces the direct setLocation() call that previously ran before
+  // onAuthStateChange fired, causing ProtectedRoute to see user=null and
+  // redirect back to /login (the redirect loop).
+  useEffect(() => {
+    if (user) {
+      setLocation('/dashboard');
+    }
+  }, [user]);
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -41,7 +53,10 @@ export default function LoginPage() {
           password,
         });
         if (error) throw error;
-        setLocation('/dashboard');
+        // Navigation is handled by the useEffect watching useAuth().user.
+        // Do NOT call setLocation here — AuthContext.user is still null at
+        // this point (onAuthStateChange hasn't fired yet), so ProtectedRoute
+        // would see user=null and redirect back to /login.
       }
     } catch (err: any) {
       setErrorMsg(err.message || 'An error occurred during authentication.');
