@@ -3,7 +3,8 @@
  * Fetches tables, RLS policies, roles, and evaluates policy expressions.
  * Uses the service role key (decrypted) when available; falls back to anon key.
  */
-import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { createProjectAnonClient } from "../lib/supabase";
 
 export interface TableInfo {
   schema: string;
@@ -60,16 +61,6 @@ export interface SimulateResult {
   matchedPolicies: MatchedPolicy[];
   visibleRows: Record<string, unknown>[] | null;
 }
-
-function createInspectorClient(
-  supabaseUrl: string,
-  key: string,
-): SupabaseClient {
-  return createClient(supabaseUrl, key, {
-    auth: { autoRefreshToken: false, persistSession: false },
-  });
-}
-
 /**
  * Fetch all user-facing tables from the public schema via Supabase REST/RPC.
  * Falls back to an internal query if pg_catalog is accessible.
@@ -78,7 +69,7 @@ export async function fetchTables(
   supabaseUrl: string,
   serviceRoleKey: string,
 ): Promise<TableInfo[]> {
-  const client = createInspectorClient(supabaseUrl, serviceRoleKey);
+  const client = createProjectAnonClient(supabaseUrl, serviceRoleKey);
 
   // Query information_schema and pg_policies via RPC
   const { data, error } = await client.rpc("get_rlscope_tables");

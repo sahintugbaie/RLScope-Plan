@@ -16,6 +16,8 @@
  * Both are read-only HTTP calls; no WebSocket, no Realtime client needed.
  */
 
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { WebSocket } from "ws";
 import { logger } from "./logger";
 
 interface SupabaseConfig {
@@ -105,12 +107,10 @@ export async function getAdminUser(userId: string): Promise<SupabaseUser | null>
  * Creates a Supabase client scoped to a user's own Supabase project.
  * Used for read-only schema inspection (table/column listing).
  *
- * NOTE: createClient() still requires WebSocket on Node < 22. This function
- * is currently unused in production routes — do not call it until the runtime
- * is upgraded to Node 22+ or this is replaced with direct REST calls.
+ * Provides the `ws` WebSocket polyfill so the Realtime subsystem initialises
+ * without crashing on Node < 22. The inspector never uses Realtime — ws is
+ * only required to satisfy the SDK constructor.
  */
-import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-
 export function createProjectAnonClient(
   supabaseUrl: string,
   anonKey: string,
@@ -120,5 +120,8 @@ export function createProjectAnonClient(
       autoRefreshToken: false,
       persistSession: false,
     },
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    realtime: { transport: WebSocket as any },
   });
 }
+
