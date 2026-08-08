@@ -315,16 +315,50 @@ export default function SimulatorPage() {
     return () => window.removeEventListener("keydown", handler);
   });
 
-  // ── Sync payload when table changes ─────────────────────
+  // ── Sync payload when table or live policies change ──────
+  //
+  // Key insight: userId is intentionally excluded from the reset key so that
+  // typing in the User ID field doesn't wipe out a payload the user has edited.
+  // The payload IS rebuilt when the table changes or when live policies first
+  // load for the selected table (dataSource + policy count for this table).
+  const lastPayloadKeyRef = useRef('');
+
   useEffect(() => {
+    const tablePoliciesForKey = policies.filter((p) => p.tableName === table);
+    // Build a key that changes only when the table or its policy data changes,
+    // NOT when just userId changes.
+    const key = `${table}::${dataSource}::${tablePoliciesForKey.length}`;
+    if (key === lastPayloadKeyRef.current) return;
+    lastPayloadKeyRef.current = key;
+
     const meta =
       tables.find((t) => t.tableName === table) ??
       DEMO_TABLES.find((t) => t.tableName === table);
-    if (meta) {
-      setPayloadText(JSON.stringify(meta.samplePayload, null, 2));
-      setPayloadError(null);
+    if (!meta) return;
+
+    // Start with the table's default sample payload
+    const base: Record<string, unknown> = { ...meta.samplePayload };
+
+    // For live mode: scan this table's policies for auth.uid() = col patterns
+    // and pre-populate those columns with the current userId so the simulation
+    // works correctly without requiring the user to manually edit the payload.
+    if (dataSource === 'api') {
+      for (const p of tablePoliciesForKey) {
+        for (const exprStr of [p.usingExpression, p.checkExpression]) {
+          if (!exprStr) continue;
+          // auth.uid() = column
+          const m1 = /auth\.uid\(\)\s*=\s*(\w+)/i.exec(exprStr);
+          if (m1 && !(m1[1] in base)) base[m1[1]] = userId || '';
+          // column = auth.uid()
+          const m2 = /(\w+)\s*=\s*auth\.uid\(\)/i.exec(exprStr);
+          if (m2 && !(m2[1] in base)) base[m2[1]] = userId || '';
+        }
+      }
     }
-  }, [table]);
+
+    setPayloadText(JSON.stringify(base, null, 2));
+    setPayloadError(null);
+  }, [table, tables, policies, dataSource, userId]);
 
   // ── Disable userId when anon / service_role ──────────────
   useEffect(() => {

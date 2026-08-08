@@ -249,6 +249,21 @@ function evalLeaf(rawInput: string, ctx: EvalContext): ConditionResult {
   if (uidEqCol) {
     const col = uidEqCol[1];
     const rowVal = ctx.payload[col];
+    // If the column is absent from the payload we cannot evaluate — return
+    // null (indeterminate) rather than false so the engine shows a clear
+    // "missing from row data" explanation instead of a silent DENIED.
+    if (rowVal === undefined) {
+      return {
+        raw,
+        lhs: "auth.uid()",
+        lhsValue: ctx.userId || "(empty)",
+        operator: "=",
+        rhs: col,
+        rhsValue: "(not in payload)",
+        result: null,
+        explanation: `Column "${col}" is not in the row payload — add it to the Row Data JSON with value "${ctx.userId || "<user-id>"}" to evaluate this expression`,
+      };
+    }
     const match = rowVal === ctx.userId;
     return {
       raw,
@@ -269,6 +284,18 @@ function evalLeaf(rawInput: string, ctx: EvalContext): ConditionResult {
   if (colEqUid) {
     const col = colEqUid[1];
     const rowVal = ctx.payload[col];
+    if (rowVal === undefined) {
+      return {
+        raw,
+        lhs: col,
+        lhsValue: "(not in payload)",
+        operator: "=",
+        rhs: "auth.uid()",
+        rhsValue: ctx.userId || "(empty)",
+        result: null,
+        explanation: `Column "${col}" is not in the row payload — add it to the Row Data JSON with value "${ctx.userId || "<user-id>"}" to evaluate this expression`,
+      };
+    }
     const match = rowVal === ctx.userId;
     return {
       raw,
@@ -289,6 +316,18 @@ function evalLeaf(rawInput: string, ctx: EvalContext): ConditionResult {
   if (uidNeqCol) {
     const col = uidNeqCol[1];
     const rowVal = ctx.payload[col];
+    if (rowVal === undefined) {
+      return {
+        raw,
+        lhs: "auth.uid()",
+        lhsValue: ctx.userId || "(empty)",
+        operator: "!=",
+        rhs: col,
+        rhsValue: "(not in payload)",
+        result: null,
+        explanation: `Column "${col}" is not in the row payload — add it to the Row Data JSON to evaluate this expression`,
+      };
+    }
     const result = rowVal !== ctx.userId;
     return {
       raw,
@@ -309,6 +348,18 @@ function evalLeaf(rawInput: string, ctx: EvalContext): ConditionResult {
   if (colNeqUid) {
     const col = colNeqUid[1];
     const rowVal = ctx.payload[col];
+    if (rowVal === undefined) {
+      return {
+        raw,
+        lhs: col,
+        lhsValue: "(not in payload)",
+        operator: "!=",
+        rhs: "auth.uid()",
+        rhsValue: ctx.userId || "(empty)",
+        result: null,
+        explanation: `Column "${col}" is not in the row payload — add it to the Row Data JSON to evaluate this expression`,
+      };
+    }
     const result = rowVal !== ctx.userId;
     return {
       raw,
