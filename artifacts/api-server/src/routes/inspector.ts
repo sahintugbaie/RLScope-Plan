@@ -18,6 +18,7 @@ import {
   fetchTables,
   fetchRoles,
   simulatePolicy,
+  RLSCOPE_SETUP_SQL,
 } from "../services/supabaseInspector";
 import { syncPoliciesToDb } from "../services/policySync";
 import { db, connectedProjectsTable, policiesTable } from "@workspace/db";
@@ -204,6 +205,10 @@ router.post(
       ImportProjectPoliciesResponse.parse({
         count: result.count,
         syncedAt: result.syncedAt,
+        // When 0 policies were found the function likely exists but was created
+        // with the older pg_policies-view query that has visibility filtering.
+        // Surface the updated SQL so the user can re-run CREATE OR REPLACE FUNCTION.
+        setupSql: result.count === 0 ? RLSCOPE_SETUP_SQL : undefined,
       }),
     );
   },

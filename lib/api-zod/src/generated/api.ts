@@ -219,7 +219,13 @@ export const ImportProjectPoliciesResponse = zod.object({
   "count": zod.number(),
   "syncedAt": zod.coerce.date(),
   /** Present only when the initial sync during project connect failed */
-  "firstSyncError": zod.string().nullish()
+  "firstSyncError": zod.string().nullish(),
+  /**
+   * Present when count=0 — the helper function exists but returned no rows,
+   * which usually means it was created with an older version that has a
+   * pg_policies visibility bug. Re-running this SQL fixes it.
+   */
+  "setupSql": zod.string().optional()
 })
 
 

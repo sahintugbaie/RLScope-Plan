@@ -116,6 +116,8 @@ async function fetchTablesViaRest(
  * and the /pg/policies pg-meta API is internal and not accessible publicly.
  */
 export const RLSCOPE_SETUP_SQL = `-- Run this once in your Supabase SQL editor to allow RLScope to read your policies.
+-- If you previously ran an older version, run it again — CREATE OR REPLACE will update
+-- the function and fix a visibility bug in the original pg_policies-based query.
 CREATE OR REPLACE FUNCTION public.get_rlscope_policies()
 RETURNS TABLE (
   schema            text,
@@ -131,16 +133,31 @@ LANGUAGE sql
 SECURITY DEFINER
 SET search_path = pg_catalog, public
 AS $$
+  -- Queries pg_catalog.pg_policy (the raw catalog table) instead of the
+  -- pg_policies view.  The view applies pg_has_role() visibility filtering that
+  -- can exclude real policies on Supabase's restricted postgres role.
+  -- The base catalog table has no such filter and always returns all policies.
   SELECT
-    schemaname::text,
-    tablename::text,
-    policyname::text,
-    permissive::text,
-    cmd::text,
-    COALESCE((roles::text[])[1], 'public'),
-    qual::text,
-    with_check::text
-  FROM pg_catalog.pg_policies;
+    n.nspname::text,
+    c.relname::text,
+    pol.polname::text,
+    CASE WHEN pol.polpermissive THEN 'PERMISSIVE'::text ELSE 'RESTRICTIVE'::text END,
+    CASE pol.polcmd
+      WHEN 'r' THEN 'SELECT'::text
+      WHEN 'a' THEN 'INSERT'::text
+      WHEN 'w' THEN 'UPDATE'::text
+      WHEN 'd' THEN 'DELETE'::text
+      ELSE       'ALL'::text
+    END,
+    CASE
+      WHEN pol.polroles = ARRAY[0::oid] THEN 'public'::text
+      ELSE (SELECT rolname::text FROM pg_catalog.pg_roles WHERE oid = pol.polroles[1])
+    END,
+    pg_catalog.pg_get_expr(pol.polqual, pol.polrelid),
+    pg_catalog.pg_get_expr(pol.polwithcheck, pol.polrelid)
+  FROM pg_catalog.pg_policy pol
+  JOIN pg_catalog.pg_class  c ON c.oid = pol.polrelid
+  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace;
 $$;
 
 GRANT EXECUTE ON FUNCTION public.get_rlscope_policies() TO service_role;`;

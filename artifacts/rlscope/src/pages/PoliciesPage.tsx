@@ -195,6 +195,17 @@ export default function PoliciesPage() {
         throw new Error(body.error ?? `HTTP ${res.status}`);
       }
       // Re-fetch policies from DB now that they're updated
+      const importBody = await res.json().catch(() => ({}));
+      if (importBody.count === 0 && importBody.setupSql) {
+        // Function exists but returned 0 rows — likely using the older pg_policies
+        // view query which has visibility filtering. Surface the updated SQL so
+        // the user can re-run CREATE OR REPLACE FUNCTION to fix it.
+        setSetupSql(importBody.setupSql);
+        setSyncError(
+          'No policies were discovered. If you have RLS policies in your project, ' +
+          'your helper function may be outdated. Re-run the SQL below in the Supabase SQL Editor, then click Refresh again.',
+        );
+      }
       await fetchPolicies();
     } catch (err) {
       setSyncError(err instanceof Error ? err.message : 'Refresh failed');
